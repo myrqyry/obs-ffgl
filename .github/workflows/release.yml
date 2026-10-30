@@ -13,7 +13,7 @@
 #
 # So each slice is built against its own OBS, and the two Mach-Os are lipo'd
 # together afterwards. GitHub has no Intel macOS runners any more, so the x86_64
-# slice is cross-compiled on macos-14 — which is fine, because nothing here runs
+# slice is cross-compiled on macos-15 — which is fine, because nothing here runs
 # during the build.
 
 name: release
@@ -28,7 +28,7 @@ env:
 
 jobs:
   build:
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
         with:
