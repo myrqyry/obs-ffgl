@@ -14,6 +14,8 @@ any FFGL 2.x bundle, reads the plugin's own parameters into OBS's properties
 (groups, dropdowns and all) and renders it in OBS's own OpenGL context, so
 there's no second context, no readback and no copy back over the network.
 
+The [project page](https://stoatworks-labs.com/software/obs-ffgl/) has the downloads, the [user guide](https://stoatworks-labs.com/software/obs-ffgl/guide/) and the video.
+
 Two things get registered:
 
 - **FFGL Effect**, a filter, for FFGL effects.
