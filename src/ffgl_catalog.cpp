@@ -5,6 +5,9 @@
 #include <filesystem>
 #include <map>
 #include <mutex>
+#include <condition_variable>
+#include <deque>
+#include <thread>
 
 #include <obs-module.h>
 
@@ -20,9 +23,83 @@ std::vector<CatalogEntry> g_entries;
 std::vector<std::string> g_searchPaths;
 bool g_scanned = false;
 
-// path -> library, plus a null entry meaning "this one failed, stop trying".
-std::map<std::string, std::unique_ptr<oxbow::FfglLibrary>> g_libraries;
-std::map<std::string, std::string> g_failures;
+// Exactly one FF_INITIALISE_V2/prototype per cached path. The worker never
+// holds its queue mutex across arbitrary guest code or disk I/O.
+class LibraryLoader {
+ public:
+  ~LibraryLoader() { stop(); }
+
+  LibraryRequest request(const std::string& path) {
+    if (path.empty()) return {};
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (stopping_) return {};
+    auto existing = cache_.find(path);
+    if (existing != cache_.end()) return existing->second;
+    auto ticket = std::make_shared<LibraryTicket>();
+    cache_.emplace(path, ticket);
+    queue_.emplace_back(path, ticket);
+    if (!worker_.joinable()) worker_ = std::thread([this] { run(); });
+    cv_.notify_all();
+    return ticket;
+  }
+
+  // Properties/catalog may wait; video callbacks must never call this.
+  oxbow::FfglLibrary* wait(const LibraryRequest& ticket) {
+    if (!ticket) return nullptr;
+    std::unique_lock<std::mutex> lock(mutex_);
+    cv_.wait(lock, [&] { return ticket->complete || stopping_; });
+    return ticket->ready.load(std::memory_order_acquire);
+  }
+
+  void stop() {
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      stopping_ = true;
+      queue_.clear();
+      cv_.notify_all();
+    }
+    if (worker_.joinable()) worker_.join();
+    // OBS destroys sources before module unload. Cached prototypes are
+    // retained until then, not deinitialized by a concurrent catalog scan.
+  }
+
+ private:
+  void run() {
+    for (;;) {
+      std::pair<std::string, LibraryRequest> job;
+      {
+        std::unique_lock<std::mutex> lock(mutex_);
+        cv_.wait(lock, [&] { return stopping_ || !queue_.empty(); });
+        if (stopping_) return;
+        job = std::move(queue_.front());
+        queue_.pop_front();
+      }
+      std::string error;
+      auto library = oxbow::FfglLibrary::open(job.first, error);
+      if (library) {
+        blog(LOG_INFO, "[obs-ffgl] loaded %s (%s) from %s",
+             library->info().name.c_str(), library->info().uniqueId.c_str(), job.first.c_str());
+      } else {
+        blog(LOG_WARNING, "[obs-ffgl] cannot load %s: %s", job.first.c_str(), error.c_str());
+      }
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        job.second->owner = std::move(library);
+        job.second->ready.store(job.second->owner.get(), std::memory_order_release);
+        job.second->complete = true;
+      }
+      cv_.notify_all();
+    }
+  }
+
+  std::mutex mutex_;
+  std::condition_variable cv_;
+  std::deque<std::pair<std::string, LibraryRequest>> queue_;
+  std::map<std::string, LibraryRequest> cache_;
+  bool stopping_ = false;
+  std::thread worker_;
+};
+LibraryLoader g_loader;
 
 std::string home() {
   const char* value = std::getenv("HOME");
@@ -130,15 +207,10 @@ void scanLocked() {
 
       const std::string path = item.path().string();
 
-      // Opening is the only honest test of whether a bundle is an FFGL plugin
-      // — the extension is a guess. The library is dropped again immediately:
-      // a scan must not leave thirty modules resident just to fill a dropdown.
-      std::string error;
-      std::unique_ptr<oxbow::FfglLibrary> library = oxbow::FfglLibrary::open(path, error);
-      if (!library) {
-        blog(LOG_DEBUG, "[obs-ffgl] skipping %s: %s", path.c_str(), error.c_str());
-        continue;
-      }
+      // Reuse the same prototype the renderer will use. Opening a second
+      // prototype just to probe metadata can deinitialize a live library.
+      auto* library = g_loader.wait(g_loader.request(path));
+      if (!library) continue;
 
       const oxbow::FfglInfo& info = library->info();
       CatalogEntry entry;
@@ -161,45 +233,22 @@ void scanLocked() {
 
 }  // namespace
 
-const std::vector<CatalogEntry>& catalog(bool rescan) {
+std::vector<CatalogEntry> catalog(bool rescan) {
   std::lock_guard<std::mutex> lock(g_mutex);
   if (rescan || !g_scanned) scanLocked();
   return g_entries;
 }
 
-const std::vector<std::string>& searchPaths() {
+std::vector<std::string> searchPaths() {
   std::lock_guard<std::mutex> lock(g_mutex);
   if (!g_scanned) scanLocked();
   return g_searchPaths;
 }
 
-oxbow::FfglLibrary* acquire(const std::string& path, std::string& error) {
-  std::lock_guard<std::mutex> lock(g_mutex);
-
-  auto existing = g_libraries.find(path);
-  if (existing != g_libraries.end()) return existing->second.get();
-
-  auto failed = g_failures.find(path);
-  if (failed != g_failures.end()) {
-    error = failed->second;
-    return nullptr;
-  }
-
-  std::unique_ptr<oxbow::FfglLibrary> library = oxbow::FfglLibrary::open(path, error);
-  if (!library) {
-    // Remember the failure. Without this a bad path in a saved scene would
-    // dlopen and fail once per frame, and the log would be the only symptom.
-    g_failures[path] = error;
-    blog(LOG_WARNING, "[obs-ffgl] cannot load %s: %s", path.c_str(), error.c_str());
-    return nullptr;
-  }
-
-  blog(LOG_INFO, "[obs-ffgl] loaded %s (%s) from %s", library->info().name.c_str(),
-       library->info().uniqueId.c_str(), path.c_str());
-
-  oxbow::FfglLibrary* raw = library.get();
-  g_libraries[path] = std::move(library);
-  return raw;
+LibraryRequest requestLibrary(const std::string& path) {
+  return g_loader.request(path);
 }
+
+void stopLibraryLoader() { g_loader.stop(); }
 
 }  // namespace obsffgl

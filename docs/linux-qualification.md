@@ -100,3 +100,34 @@ remain green on both. CTest 1/1 passes. Logs: alpha-red.log, state-red.log,
 alpha-mesa.log and alpha-nvidia.log in the Windows qualification directory.
 HDR, linear-light composition, other alpha conventions, exhaustive GL
 state coverage and render-thread loading remain unqualified.
+
+## Asynchronous library preparation
+
+Cold native-library open, prototype initialization and metadata probing now run
+on a single lazy loader worker. Video updates enqueue a path, and the render
+callback checks its ticket's atomically published pointer. While pending or
+failed, effects bypass and generators draw nothing. A completed obsolete
+ticket cannot replace the current selection. Catalog discovery uses the same
+cache/prototype and returns snapshots rather than mutable shared references;
+property controls use the selected library's published metadata independently
+of graphics instance initialization. Cached prototypes remain resident until
+module teardown, and the worker is joined during unload.
+
+Test fixture SlowAddSubtract is the real SDK example with a test-only 750 ms
+static initialization delay. Before this change the first render took 753 ms
+and did not bypass. After the change it measured 0 ms at millisecond
+resolution on both llvmpipe and RTX 2070 SUPER, passed the input through, and
+eventually rendered the correct pixels. Switching to an already prepared
+effect while the slow load is pending, ignoring stale completion, switching
+back, and exposing parameter metadata before render are also tested.
+The NVIDIA run additionally passed the external Macroblock probe.
+CTest 1/1 passed. Logs: cold-red.log, loader-nvidia.log, CTest LastTest.log.
+
+Limits: the properties catalog can still wait for a slow guest scan; video
+updates take a short queue mutex. FFGL InitGL, DeInitGL and ProcessOpenGL
+still run on the OBS graphics context and arbitrary guest work there can
+stall rendering. An indefinitely hung native library constructor can delay
+module shutdown. Failure entries are cached for the process lifetime; no
+hot-reload or in-process sandbox is provided. Native modules must be trusted.
+HDR, full concurrency/sanitizer coverage, audio buffers, macOS regression
+qualification and shared CI/release packaging remain open.

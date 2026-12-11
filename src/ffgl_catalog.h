@@ -5,8 +5,8 @@
 // Two separate jobs that both belong here because they share a cache:
 //
 //   - **Scanning.** Walk the directories FFGL hosts conventionally use, plus
-//     anything the operator adds, and report what is there. This runs on the
-//     UI thread when OBS builds a properties dialog, so it must not touch GL.
+//     anything the operator adds, and report what is there. This is requested lazily by
+//     properties; guest metadata loads run on a separate loader worker.
 //   - **Loading.** `oxbow::FfglLibrary` is one dlopen plus one FFGL prototype
 //     instance. FFGL's entry point is a single global `plugMain` per loaded
 //     module, so a second dlopen of the same bundle would hand back the same
@@ -18,6 +18,7 @@
 // `FfglInstance` need OBS's graphics context current, so they happen on the
 // graphics thread inside video_render — never here.
 
+#include <atomic>
 #include <memory>
 #include <string>
 #include <vector>
@@ -27,7 +28,7 @@
 namespace obsffgl {
 
 /// One plugin as the dropdown sees it. Deliberately not holding the library:
-/// building a properties list must not keep thirty modules resident.
+/// the worker cache separately owns one prototype per loaded path.
 struct CatalogEntry {
   std::string path;
   std::string name;      //!< the plugin's own name, up to 16 chars
@@ -37,19 +38,23 @@ struct CatalogEntry {
 };
 
 /// Everything found, sorted by name. Cached; pass `rescan` to walk the
-/// directories again (the properties dialog offers a Rescan button, because a
-/// VJ who just installed a plugin should not have to restart OBS).
-const std::vector<CatalogEntry>& catalog(bool rescan = false);
+/// directories again. Returns a copy so concurrent readers never see mutations.
+std::vector<CatalogEntry> catalog(bool rescan = false);
 
 /// The directories that were searched, in order, for the properties dialog to
 /// show. A user whose plugin did not appear needs to see where we looked far
 /// more than they need another error message.
-const std::vector<std::string>& searchPaths();
+std::vector<std::string> searchPaths();
 
-/// Open (or return the already-open) library for `path`. Never touches GL, so
-/// this is safe to call before the graphics thread has a context. Returns
-/// nullptr and sets `error` on failure; a failure is cached too, so a broken
-/// bundle is not re-dlopened sixty times a second.
-oxbow::FfglLibrary* acquire(const std::string& path, std::string& error);
+// A ticket is owned by the cache until module shutdown. Render reads the
+// atomic pointer only; no waiting, filesystem work or library loading.
+struct LibraryTicket {
+  std::atomic<oxbow::FfglLibrary*> ready{nullptr};
+  std::unique_ptr<oxbow::FfglLibrary> owner;
+  bool complete = false; // protected by loader mutex
+};
+using LibraryRequest = std::shared_ptr<LibraryTicket>;
+LibraryRequest requestLibrary(const std::string& path);
+void stopLibraryLoader();
 
 }  // namespace obsffgl

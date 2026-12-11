@@ -100,31 +100,32 @@ void FfglEffect::defaults(obs_data_t* settings, Mode mode) {
   }
 }
 
-std::string FfglEffect::paramKey(const oxbow::FfglParam& param) const {
+std::string FfglEffect::paramKey(const oxbow::FfglParam& param, const std::string& id) {
   char key[64];
-  const std::string& id = library_ != nullptr ? library_->info().uniqueId : std::string("none");
   std::snprintf(key, sizeof(key), "p_%s_%u", id.c_str(), param.index);
   return key;
 }
 
 void FfglEffect::update(obs_data_t* settings) {
-  requestedPath_ = obs_data_get_string(settings, kPluginKey);
+  const std::string path = obs_data_get_string(settings, kPluginKey);
+  if (path != requestedPath_) {
+    requestedPath_ = path;
+    requestedLibrary_ = requestLibrary(path);
+  }
 
   if (mode_ == Mode::source) {
     requestedWidth_ = static_cast<uint32_t>(obs_data_get_int(settings, kWidthKey));
     requestedHeight_ = static_cast<uint32_t>(obs_data_get_int(settings, kHeightKey));
   }
 
-  // Parameter values are read here rather than in render so that the graphics
-  // thread never touches obs_data. The vectors are sized by ensureInstance, so
-  // before the first frame there is nothing to read into — which is fine, the
-  // first render calls back into update through obs_source_update_properties.
-  if (library_ == nullptr) return;
+  if (library_ && loadedPath_ == requestedPath_) readParams(settings);
+}
 
+void FfglEffect::readParams(obs_data_t* settings) {
   const std::vector<oxbow::FfglParam>& params = library_->info().params;
   for (size_t i = 0; i < params.size() && i < paramValues_.size(); ++i) {
     const oxbow::FfglParam& param = params[i];
-    const std::string key = paramKey(param);
+    const std::string key = paramKey(param, library_->info().uniqueId);
 
     // A key the operator has never touched is *absent*, and obs_data_get_*
     // answers 0 for absent — which would push 0 into every parameter of a
@@ -187,7 +188,12 @@ obs_properties_t* FfglEffect::properties() {
   help += "\nSet OBS_FFGL_PATH to add directories.";
   obs_property_set_long_description(list, help.c_str());
 
-  if (library_ == nullptr) return props;
+  // UI reads the selected immutable metadata, not the render-owned instance.
+  obs_data_t* settings = obs_source_get_settings(self_);
+  auto selection = requestLibrary(obs_data_get_string(settings, kPluginKey));
+  obs_data_release(settings);
+  auto* selected = selection ? selection->ready.load(std::memory_order_acquire) : nullptr;
+  if (!selected) return props;
 
   // Parameters go into the plugin's own groups, in the order the groups first
   // appear, so the dialog reads the way the plugin's author laid it out and
@@ -195,7 +201,7 @@ obs_properties_t* FfglEffect::properties() {
   std::vector<std::string> groupOrder;
   std::map<std::string, obs_properties_t*> groups;
 
-  const oxbow::FfglInfo& info = library_->info();
+  const oxbow::FfglInfo& info = selected->info();
   for (const oxbow::FfglParam& param : info.params) {
     obs_properties_t* target = props;
     if (!param.group.empty()) {
@@ -206,7 +212,7 @@ obs_properties_t* FfglEffect::properties() {
       }
       target = existing->second;
     }
-    addParamProperty(target, param);
+    addParamProperty(target, param, info.uniqueId);
   }
 
   for (const std::string& name : groupOrder) {
@@ -217,8 +223,8 @@ obs_properties_t* FfglEffect::properties() {
   return props;
 }
 
-void FfglEffect::addParamProperty(obs_properties_t* props, const oxbow::FfglParam& param) {
-  const std::string key = paramKey(param);
+void FfglEffect::addParamProperty(obs_properties_t* props, const oxbow::FfglParam& param, const std::string& id) {
+  const std::string key = paramKey(param, id);
   const char* label = param.name.c_str();
 
   if (isToggleType(param.type)) {
@@ -274,15 +280,17 @@ void FfglEffect::destroyInstance() {
 }
 
 bool FfglEffect::ensureInstance(uint32_t width, uint32_t height) {
-  if (requestedPath_.empty()) return false;
+  if (requestedPath_.empty()) {
+    if (instance_ || library_) destroyInstance();
+    return false;
+  }
 
   if (loadedPath_ != requestedPath_) {
-    destroyInstance();
+    if (instance_ || library_) destroyInstance();
+    auto* ready = requestedLibrary_ ? requestedLibrary_->ready.load(std::memory_order_acquire) : nullptr;
+    if (!ready) return false;
     reportedFailure_ = false;
-
-    std::string error;
-    library_ = acquire(requestedPath_, error);
-    if (library_ == nullptr) return false;
+    library_ = ready;
 
     loadedPath_ = requestedPath_;
 
@@ -312,7 +320,7 @@ bool FfglEffect::ensureInstance(uint32_t width, uint32_t height) {
 
     // Now that the parameter table exists, read the saved values into it.
     if (obs_data_t* settings = obs_source_get_settings(self_)) {
-      update(settings);
+      readParams(settings);
       obs_data_release(settings);
     }
   }

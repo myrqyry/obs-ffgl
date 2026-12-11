@@ -109,7 +109,9 @@ int main(int argc,char **argv) {
   bool catalog=false;
   if(list)for(size_t i=0;i<obs_property_list_item_count(list);i++)
     if(std::string(obs_property_list_item_string(list,i))==argv[3])catalog=true;
+  const bool metadata=props && obs_properties_get(props,"p_RS01_3");
   if(props)obs_properties_destroy(props);
+  std::printf("FFGL_METADATA before_render=%d\n",metadata);
   auto a=capture(source,64,64);
   bool gradient=a.size()==4096;
   if(gradient)for(unsigned y=0;y<64;y++)for(unsigned x=0;x<64;x++){
@@ -220,6 +222,51 @@ int main(int argc,char **argv) {
     }
     obs_source_release(alphaSource);
   }
+  bool coldOk=true;
+  if(const char* slow=std::getenv("OBS_FFGL_SLOW_FIXTURE")) {
+    auto* coldSource=gradientSource("Cold load source",argv[3],64,64);
+    coldOk=false;
+    if(coldSource) {
+      const auto baseline=capture(coldSource,64,64);
+      settings=obs_data_create();
+      obs_data_set_string(settings,"ffgl_plugin",slow);
+      obs_data_set_double(settings,"p_RE01_0",0.75);
+      const auto start=std::chrono::steady_clock::now();
+      auto* cold=obs_source_create("ffgl_effect","Cold effect",settings,nullptr);
+      obs_data_release(settings);
+      if(cold) {
+        obs_source_filter_add(coldSource,cold);
+        auto pending=capture(coldSource,64,64);
+        auto ms=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-start).count();
+        bool passThrough=compare(baseline,pending,0);
+        // Change the selection during the pending load. A completed stale
+        // request must never replace the currently selected library.
+        settings=obs_data_create();
+        obs_data_set_string(settings,"ffgl_plugin",argv[4]);
+        obs_data_set_double(settings,"p_RE01_0",0.25);
+        obs_source_update(cold,settings);obs_data_release(settings);
+        nextFrame();
+        bool switched=compare(baseline,capture(coldSource,64,64),-128);
+        std::this_thread::sleep_for(std::chrono::milliseconds(850));
+        bool staleIgnored=compare(baseline,capture(coldSource,64,64),-128);
+        settings=obs_data_create();
+        obs_data_set_string(settings,"ffgl_plugin",slow);
+        obs_data_set_double(settings,"p_RE01_0",0.75);
+        obs_source_update(cold,settings);obs_data_release(settings);
+        bool ready=false;
+        for(int i=0;i<30&&!ready;i++) {
+          nextFrame();
+          ready=compare(baseline,capture(coldSource,64,64),128);
+        }
+        coldOk=ms<400&&passThrough&&ready&&switched&&staleIgnored;
+        std::printf("FFGL_LOAD_SWITCH immediate=%d stale_ignored=%d\n",switched,staleIgnored);
+        std::printf("FFGL_COLD_LOAD first_ms=%lld pending_bypass=%d eventually_ready=%d\n",(long long)ms,passThrough,ready);
+        obs_source_filter_remove(coldSource,cold);
+        obs_source_release(cold);
+      }
+      obs_source_release(coldSource);
+    }
+  }
   bool external=true;
   if(argc==6 && other) {
     const auto baseline=capture(other,64,64);
@@ -262,5 +309,5 @@ int main(int argc,char **argv) {
               live,independent,resized,bypass,restored);
   if(filter){obs_source_filter_remove(source,filter);obs_source_release(filter);}
   obs_source_release(source);obs_shutdown();
-  return filterCreated&&catalog&&gradient&&correct==4096&&changed>0&&live&&independent&&resized&&bypass&&restored&&alphaOk&&glState&&external?0:1;
+  return filterCreated&&catalog&&metadata&&gradient&&correct==4096&&changed>0&&live&&independent&&resized&&bypass&&restored&&alphaOk&&glState&&coldOk&&external?0:1;
 }

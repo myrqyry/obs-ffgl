@@ -4,6 +4,7 @@ project(obs-ffgl VERSION 0.1.2 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+find_package(Threads REQUIRED)
 
 # --- third-party header trees -------------------------------------------------
 #
@@ -43,6 +44,8 @@ add_library(obs-ffgl MODULE
   ${OXBOW}/src/ffgl/ffgl_host.cpp
   ${OXBOW}/src/core/dylib.cpp
 )
+
+target_link_libraries(obs-ffgl PRIVATE Threads::Threads)
 
 target_include_directories(obs-ffgl PRIVATE
   src
@@ -131,6 +134,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
       target_compile_definitions(${guest} PRIVATE NDEBUG)
       set_target_properties(${guest} PROPERTIES PREFIX "" LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/guests")
     endforeach()
+    add_library(SlowAddSubtract MODULE ${FFGL_SDK}/plugins/AddSubtract/AddSubtract.cpp tools/slow_guest.cpp)
+    target_link_libraries(SlowAddSubtract PRIVATE ffgl-test-sdk)
+    target_compile_definitions(SlowAddSubtract PRIVATE NDEBUG)
+    set_target_properties(SlowAddSubtract PROPERTIES PREFIX "" LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/slow")
     add_executable(ffgl-linux-probe tools/linux_probe.cpp src/gl_state_guard.cpp)
     target_include_directories(ffgl-linux-probe PRIVATE src ${OXBOW}/src)
     target_link_libraries(ffgl-linux-probe PRIVATE OBS::libobs GLEW::GLEW OpenGL::GL)
@@ -141,6 +148,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
       "HOME=${CMAKE_CURRENT_BINARY_DIR}/test-home"
       "XDG_CONFIG_HOME=${CMAKE_CURRENT_BINARY_DIR}/test-home"
       "OBS_FFGL_PATH=$<TARGET_FILE_DIR:Gradients>"
+      "OBS_FFGL_SLOW_FIXTURE=$<TARGET_FILE:SlowAddSubtract>"
       "LIBGL_ALWAYS_SOFTWARE=1"
       ${XVFB_RUN} -a $<TARGET_FILE:ffgl-linux-probe>
       $<TARGET_FILE:obs-ffgl> "${CMAKE_CURRENT_SOURCE_DIR}/data"
