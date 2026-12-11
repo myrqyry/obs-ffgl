@@ -28,18 +28,6 @@ if(NOT EXISTS ${OXBOW}/third_party/ffgl/source/lib/ffgl/FFGL.h)
                       "  git submodule update --init --recursive")
 endif()
 
-# Keep upstream sources pinned. Apply our small FFGL ABI extension to a
-# generated copy; no unpublishable gitlink or independent host implementation.
-find_program(PATCH_EXECUTABLE patch REQUIRED)
-set(OXBOW_HOST ${CMAKE_CURRENT_BINARY_DIR}/oxbow-host)
-file(MAKE_DIRECTORY "${OXBOW_HOST}/ffgl")
-foreach(file ffgl_host.h ffgl_host.cpp)
-  configure_file("${OXBOW}/src/ffgl/${file}" "${OXBOW_HOST}/ffgl/${file}" COPYONLY)
-endforeach()
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/patches/oxbow-fft-buffer.patch")
-execute_process(COMMAND "${PATCH_EXECUTABLE}" -p1 -i "${CMAKE_CURRENT_SOURCE_DIR}/patches/oxbow-fft-buffer.patch"
-  WORKING_DIRECTORY "${OXBOW_HOST}" COMMAND_ERROR_IS_FATAL ANY)
-
 # --- the module ---------------------------------------------------------------
 #
 # MODULE, not SHARED: on macOS this has to be a loadable bundle for dlopen, and
@@ -54,7 +42,7 @@ add_library(obs-ffgl MODULE
   # oxbow's FFGL host, compiled from the submodule rather than copied. It is
   # the canonical implementation; the fleet has been bitten before by a second
   # copy quietly becoming the real one.
-  ${OXBOW_HOST}/ffgl/ffgl_host.cpp
+  ${OXBOW}/src/ffgl/ffgl_host.cpp
   ${OXBOW}/src/core/dylib.cpp
 )
 
@@ -62,7 +50,6 @@ target_link_libraries(obs-ffgl PRIVATE Threads::Threads)
 
 target_include_directories(obs-ffgl PRIVATE
   src
-  ${OXBOW_HOST}
   ${OXBOW}/src
   ${OXBOW}/third_party/ffgl/source/lib
 )
@@ -199,6 +186,18 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         $<TARGET_FILE:Gradients> $<TARGET_FILE:AddSubtract>
         "${OBS_FFGL_MACROBLOCK_FIXTURE}")
       set_tests_properties(ffgl-linux-benchmark-smoke PROPERTIES TIMEOUT 30 RUN_SERIAL TRUE)
+      add_test(NAME ffgl-linux-benchmark-cpu-only COMMAND ${CMAKE_COMMAND} -E env
+        "HOME=${CMAKE_CURRENT_BINARY_DIR}/test-home"
+        "XDG_CONFIG_HOME=${CMAKE_CURRENT_BINARY_DIR}/test-home"
+        "OBS_FFGL_PATH=$<TARGET_FILE_DIR:Gradients>:${MACROBLOCK_DIR}"
+        "OBS_FFGL_BENCH=smoke"
+        "OBS_FFGL_BENCH_CPU_ONLY=1"
+        "LIBGL_ALWAYS_SOFTWARE=1"
+        ${XVFB_RUN} -a $<TARGET_FILE:ffgl-linux-probe>
+        $<TARGET_FILE:obs-ffgl> "${CMAKE_CURRENT_SOURCE_DIR}/data"
+        $<TARGET_FILE:Gradients> $<TARGET_FILE:AddSubtract>
+        "${OBS_FFGL_MACROBLOCK_FIXTURE}")
+      set_tests_properties(ffgl-linux-benchmark-cpu-only PROPERTIES TIMEOUT 30 RUN_SERIAL TRUE)
 
     endif()
   endif()

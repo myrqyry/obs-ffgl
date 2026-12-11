@@ -336,3 +336,41 @@ or full-broadcast testing. Public uploads remain disabled; no hosted
 SDK qualification, public release, native HDR processing, or Windows
 and macOS requalification is implied. Existing user README edit is
 preserved. No push in this local-only pass.
+
+## PR #1 review follow-up
+
+The FFT extension now lives in the Oxbow fork at
+21fbaa8a38af3d698fcc6a6cac9d055d0ab857ea, pinned by the submodule gitlink.
+The OBS target compiles that host directly. The configure-time patch and
+its dependency were removed. Prior patch and source-package notes above
+describe historical checkpoints, not the new build.
+
+Generator-as-filter output uses straight alpha for FF_SOURCE; the old
+installed module failed the half-opacity generator source/filter
+comparison, including background composition. The new module passes.
+An extended-range input still bypasses unchanged. SDR on a GS_CS_SRGB_16F
+render target previously bypassed; the new output conversion preserves
+the effect and applies sRGB-to-linear conversion after alpha division.
+The probe also verifies opaque SDR on GS_CS_709_EXTENDED (libobs's
+negotiated conversion) against independent linear values within 0.004.
+Native HDR guest processing is not implemented.
+
+Audio atomics must be always lock-free on supported architectures;
+unsupported architectures fail at compile time rather than hiding a
+mutex on the real-time callback. Only the producer advances write_,
+and the consumer releases read_ after copying samples: observing a
+newer read_ means more slots really have been freed, not a race.
+A contested snapshot intentionally retains the last consistent spectrum.
+Failed connections log the track. Worker polling is 10ms, below the
+21.33ms FFT hop, without callback locking or condition-variable wakes.
+
+Benchmark capability checks include GL timer support, query entry points,
+timestamp width and allocated names. Unsupported timing reports
+gpu=unavailable; a forced CPU-only CTest exercises that path. A failed
+draw or missing/invalid timestamp rejects the entire measurement rather
+than silently dropping a sample; failed draws never record CPU/end
+timestamps. Late draws reset the pacing deadline rather than burst to
+catch up. Output verification requires over 1% RGB differences above
+two levels and over 1% nonblack opaque pixels, not a particular green.
+Four required CTests passed and the NVIDIA pixel/audio/lifecycle probe
+passed. Existing installed binary is unchanged by this PR review pass.

@@ -107,6 +107,7 @@ class FfglEffect {
 
   gs_texrender_t* inputRender_ = nullptr;
   gs_texture_t* outputTexture_ = nullptr;
+  gs_effect_t* linearOutput_ = nullptr;
   uint32_t instanceWidth_ = 0;
   uint32_t instanceHeight_ = 0;
 

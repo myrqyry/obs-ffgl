@@ -89,6 +89,7 @@ FfglEffect::~FfglEffect() {
   destroyInstance();
   if (inputRender_ != nullptr) gs_texrender_destroy(inputRender_);
   if (outputTexture_ != nullptr) gs_texture_destroy(outputTexture_);
+  if (linearOutput_) gs_effect_destroy(linearOutput_);
   obs_leave_graphics();
 }
 
@@ -457,6 +458,7 @@ void FfglEffect::render() {
   uint32_t width = 0;
   uint32_t height = 0;
   GLuint inputName = 0;
+  const auto destinationSpace = gs_get_color_space();
 
   if (mode_ == Mode::source) {
     resolveSourceSize(width, height);
@@ -474,8 +476,7 @@ void FfglEffect::render() {
     // quantize extended-range or high-precision input into that path.
     const enum gs_color_space preferred[] = {GS_CS_SRGB, GS_CS_SRGB_16F,
                                              GS_CS_709_EXTENDED, GS_CS_709_SCRGB};
-    if (gs_get_color_space() != GS_CS_SRGB ||
-        obs_source_get_color_space(target, 4, preferred) != GS_CS_SRGB) {
+    if (obs_source_get_color_space(target, 4, preferred) != GS_CS_SRGB) {
       obs_source_skip_video_filter(self_);
       return;
     }
@@ -483,6 +484,37 @@ void FfglEffect::render() {
     height = obs_source_get_base_height(target);
     if (width == 0 || height == 0 || !ensureInstance(width, height)) {
       obs_source_skip_video_filter(self_);
+      return;
+    }
+  }
+
+  // Convert SDR guest output to the linear destination only when required.
+  // The raw FFGL texture is nonlinear, and premultiplied effect RGB must
+  // be divided before (not after) applying the sRGB transfer function.
+  if (destinationSpace != GS_CS_SRGB && !linearOutput_) {
+    static const char* shader = R"(
+uniform float4x4 ViewProj;
+uniform texture2d image;
+uniform float multiplier;
+uniform bool divide_alpha;
+sampler_state sam { Filter=Linear; AddressU=Clamp; AddressV=Clamp; };
+struct Vertex { float4 pos:POSITION; float2 uv:TEXCOORD0; };
+Vertex VS(Vertex v) { v.pos=mul(float4(v.pos.xyz,1.0),ViewProj); return v; }
+float linear(float x) { return x<=0.04045 ? x/12.92 : pow((x+0.055)/1.055,2.4); }
+float4 PS(Vertex v):TARGET {
+  float4 c=image.Sample(sam,v.uv);
+  if(divide_alpha) c.rgb=c.a>0.0 ? c.rgb/c.a : float3(0.0,0.0,0.0);
+  c.rgb=float3(linear(c.r),linear(c.g),linear(c.b))*multiplier;
+  return c;
+}
+technique Draw { pass { vertex_shader=VS(v); pixel_shader=PS(v); } }
+)";
+    char* error=nullptr;
+    linearOutput_=gs_effect_create(shader,"ffgl-linear-output",&error);
+    if(!linearOutput_)blog(LOG_WARNING,"[obs-ffgl] SDR output conversion failed: %s",error?error:"unknown");
+    bfree(error);
+    if(!linearOutput_) {
+      if(mode_==Mode::filter)obs_source_skip_video_filter(self_);
       return;
     }
   }
@@ -543,7 +575,7 @@ void FfglEffect::render() {
   // `set_current_fbo` -> `gl_bind_framebuffer`), not at the next draw.
   gs_texture_t* previousTarget = gs_get_render_target();
   gs_zstencil_t* previousZs = gs_get_zstencil_target();
-  gs_set_render_target(outputTexture_, nullptr);
+  gs_set_render_target_with_color_space(outputTexture_, nullptr, GS_CS_SRGB);
 
   GLint hostFbo = 0;
   glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &hostFbo);
@@ -564,7 +596,8 @@ void FfglEffect::render() {
     resetForPlugin();
 
     pushDirtyParams();
-    readAudioSpectrum(audio_, spectrum_);
+    // A contested snapshot leaves the last consistent frame intact by design.
+    (void)readAudioSpectrum(audio_, spectrum_);
     for (const auto& param : library_->info().params) {
       if (param.type != FF_TYPE_BUFFER || param.bufferUsage != FF_USAGE_FFT) continue;
       for (uint32_t i = 0; i < param.bufferSize; ++i)
@@ -682,7 +715,7 @@ void FfglEffect::render() {
          viewport[1], viewport[2], viewport[3]);
   }
 
-  gs_set_render_target(previousTarget, previousZs);
+  gs_set_render_target_with_color_space(previousTarget, previousZs, destinationSpace);
 
   if (!rendered) {
     if (!reportedFailure_) {
@@ -701,7 +734,19 @@ void FfglEffect::render() {
   gs_effect_t* draw = obs_get_base_effect(OBS_EFFECT_DEFAULT);
   // FFGL effects return premultiplied pixels. OBS's normal source/filter
   // composition expects straight alpha here; otherwise it multiplies twice.
-  const char* technique = mode_ == Mode::filter ? "DrawAlphaDivide" : "Draw";
+  const bool divide = mode_ == Mode::filter && library_->info().type != FF_SOURCE;
+  if(destinationSpace != GS_CS_SRGB) {
+    const bool previous = gs_framebuffer_srgb_enabled();
+    gs_enable_framebuffer_srgb(false);
+    gs_effect_set_texture(gs_effect_get_param_by_name(linearOutput_,"image"),outputTexture_);
+    gs_effect_set_bool(gs_effect_get_param_by_name(linearOutput_,"divide_alpha"),divide);
+    gs_effect_set_float(gs_effect_get_param_by_name(linearOutput_,"multiplier"),
+      destinationSpace==GS_CS_709_SCRGB ? obs_get_video_sdr_white_level()/80.0f : 1.0f);
+    while(gs_effect_loop(linearOutput_,"Draw"))gs_draw_sprite(outputTexture_,0,width,height);
+    gs_enable_framebuffer_srgb(previous);
+    return;
+  }
+  const char* technique = divide ? "DrawAlphaDivide" : "Draw";
   while (gs_effect_loop(draw, technique)) {
     obs_source_draw(outputTexture_, 0, 0, width, height, false);
   }

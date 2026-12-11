@@ -15,6 +15,7 @@ namespace {
 constexpr unsigned kSampleRate = 48000;
 constexpr size_t kWindow = 4096, kHop = 1024, kRing = 16384;
 constexpr double kPi = 3.14159265358979323846;
+// Supported builds require lock-free audio callback and snapshot atomics.
 static_assert(std::atomic<float>::is_always_lock_free);
 static_assert(std::atomic<unsigned>::is_always_lock_free);
 
@@ -83,12 +84,17 @@ class AudioSpectrum {
   explicit AudioSpectrum(unsigned mix):mix_(mix) {
     for(auto& bin:bins_)bin.store(0.f,std::memory_order_relaxed);
     output_=obs_get_audio();
-    if(!output_)return;
+    if(!output_) {
+      blog(LOG_WARNING,"[obs-ffgl] OBS audio is unavailable for spectrum track %u",mix_+1);
+      return;
+    }
     audio_convert_info conversion{};
     conversion.samples_per_sec=kSampleRate;
     conversion.format=AUDIO_FORMAT_FLOAT_PLANAR;
     conversion.speakers=SPEAKERS_MONO;
     connected_=audio_output_connect(output_,mix_,&conversion,callback,this);
+    if(!connected_)
+      blog(LOG_WARNING,"[obs-ffgl] could not connect spectrum track %u",mix_+1);
     if(connected_) {
       try {
         worker_=std::thread([this]{run();});
@@ -119,7 +125,9 @@ class AudioSpectrum {
     auto& self=*static_cast<AudioSpectrum*>(opaque);
     if(!data||!data->data[0])return;
     const auto* samples=reinterpret_cast<const float*>(data->data[0]);
-    unsigned w=self.write_.load(std::memory_order_relaxed);
+    // Only this producer advances write_; acquiring read_ observes slots
+    // already consumed and released by the reader. A stale read is conservative.
+    const unsigned w=self.write_.load(std::memory_order_relaxed);
     const unsigned r=self.read_.load(std::memory_order_acquire);
     const unsigned count=std::min<unsigned>(data->frames,kRing-(w-r));
     for(unsigned i=0;i<count;i++)self.ring_[(w+i)%kRing]=samples[i];
@@ -152,7 +160,9 @@ class AudioSpectrum {
         publish(Spectrum{});expired=true;
         analyzer=Analyzer{};accumulated=0;
       }
-      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+      // Poll off the real-time callback; never take a mutex or wake a
+      // condition variable from the OBS audio thread. 10ms is below one hop.
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
   }
   audio_t* output_=nullptr;

@@ -71,14 +71,14 @@ offer it.
 OBS is running its Metal or D3D11 backend the module logs why and registers
 nothing, rather than producing black. Windows and Linux aren't built by upstream. This fork branch adds a native Linux OpenGL build tested with SDK fixtures and the unmodified Stoatworks Macroblock guest on Mesa and NVIDIA; see [Linux qualification](docs/linux-qualification.md).
 
-**Linux qualification branch:** FFT buffer support is available via Audio spectrum input (Disabled or OBS audio tracks 1–6). The 64-band mapping is an approximation of the guest host convention, not a verified Resolume match. Filters bypass extended-range and higher-precision color spaces to avoid SDR truncation; native HDR processing is not implemented. Guest time remains video-clock based.
+**Linux qualification branch:** FFT buffer support is available via Audio spectrum input (Disabled or OBS audio tracks 1–6). The 64-band mapping is an approximation of the guest host convention, not a verified Resolume match. Filters bypass extended-range and higher-precision inputs to avoid SDR truncation; SDR inputs remain usable on linear/HDR destinations. native HDR processing is not implemented. Guest time remains video-clock based.
 
 ## Build
 
 ### Linux (qualification branch)
 
 Use matching libobs development headers and libraries, OpenGL, GLEW,
-a C++17 compiler, CMake, Git and patch. For the optional tests, install
+a C++17 compiler, CMake and Git. Audio spectrum support requires always-lock-free float and unsigned atomics. For the optional tests, install
 Xvfb and xauth as well.
 
 ```bash

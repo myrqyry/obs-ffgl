@@ -10,7 +10,7 @@ from standard_linux import extract_archive_for_runtime
 
 MODULE = "obs-ffgl"
 REQUIRED = ("ffgl-linux-pixels", "ffgl-linux-macroblock-audio",
-            "ffgl-linux-benchmark-smoke")
+            "ffgl-linux-benchmark-smoke", "ffgl-linux-benchmark-cpu-only")
 MACROBLOCK_REV = "d62de1dadccf87c88b42b046453b069c99947360"
 SDK_REV = "b1afaf9399ff4ed75ff42611ce99db68a124869b"
 

@@ -70,12 +70,12 @@ static bool guardCheck() {
   std::printf("FFGL_GL_STATE clear=%d read_fbo=%d\n",clearOk,readOk);
   return clearOk&&readOk;
 }
-static std::vector<uint8_t> captureExtended(obs_source_t* source) {
+static std::vector<uint8_t> captureExtended(obs_source_t* source, gs_color_space space=GS_CS_709_EXTENDED) {
   std::vector<uint8_t> bytes;
   obs_enter_graphics();
   auto* target=gs_texrender_create(GS_RGBA16F,GS_ZS_NONE);
   auto* stage=gs_stagesurface_create(64,64,GS_RGBA16F);
-  if(target&&stage&&gs_texrender_begin_with_color_space(target,64,64,GS_CS_709_EXTENDED)) {
+  if(target&&stage&&gs_texrender_begin_with_color_space(target,64,64,space)) {
     vec4 clear{};gs_clear(GS_CLEAR_COLOR,&clear,0,0);
     gs_projection_push();gs_matrix_push();gs_matrix_identity();
     gs_ortho(0,64,0,64,-100,100);
@@ -124,13 +124,19 @@ static bool benchmarkPhase(obs_source_t* source,unsigned w,unsigned h,unsigned f
   cpu.reserve(frames);gpu.reserve(frames);
   obs_enter_graphics();
   auto* target=gs_texrender_create(GS_RGBA,GS_ZS_NONE);
-  glGenQueries(GLsizei(queries.size()),queries.data());
+  GLint timestampBits=0;
+  const bool supported=(GLEW_VERSION_3_3||GLEW_ARB_timer_query) &&
+    glQueryCounter && glGetQueryObjectui64v;
+  if(supported)glGetQueryiv(GL_TIMESTAMP,GL_QUERY_COUNTER_BITS,&timestampBits);
+  const bool gpuTiming=supported && timestampBits>0 && !std::getenv("OBS_FFGL_BENCH_CPU_ONLY");
+  if(gpuTiming)glGenQueries(GLsizei(queries.size()),queries.data());
   obs_leave_graphics();
-  bool ok=target!=nullptr;
+  bool ok=target!=nullptr && (!gpuTiming ||
+    std::all_of(queries.begin(),queries.end(),[](GLuint q){return q!=0;}));
   auto draw=[&](unsigned frame,bool measure) {
     obs_enter_graphics();
     const auto start=Clock::now();
-    if(measure)glQueryCounter(queries[2*frame],GL_TIMESTAMP);
+    if(measure&&gpuTiming)glQueryCounter(queries[2*frame],GL_TIMESTAMP);
     gs_texrender_reset(target);
     bool drawn=gs_texrender_begin(target,w,h);
     if(drawn) {
@@ -142,8 +148,8 @@ static bool benchmarkPhase(obs_source_t* source,unsigned w,unsigned h,unsigned f
       gs_blend_state_pop();gs_matrix_pop();gs_projection_pop();
       gs_texrender_end(target);
     }
-    if(measure) {
-      glQueryCounter(queries[2*frame+1],GL_TIMESTAMP);
+    if(measure&&drawn) {
+      if(gpuTiming)glQueryCounter(queries[2*frame+1],GL_TIMESTAMP);
       cpu.push_back(std::chrono::duration<double,std::milli>(Clock::now()-start).count());
     }
     glFlush();
@@ -159,11 +165,12 @@ static bool benchmarkPhase(obs_source_t* source,unsigned w,unsigned h,unsigned f
     for(unsigned i=0;i<frames&&ok;i++) {
       ok &= draw(i,true);
       deadline+=std::chrono::microseconds(16667);
+      if(deadline<Clock::now())deadline=Clock::now()+std::chrono::microseconds(16667);
       std::this_thread::sleep_until(deadline);
     }
     // Wait only after measurement, with a bounded deadline.
     auto until=Clock::now()+std::chrono::seconds(3);
-    for(unsigned i=0;i<frames&&ok;i++) {
+    for(unsigned i=0;i<frames&&ok&&gpuTiming;i++) {
       GLint ready=0;
       do {
         obs_enter_graphics();
@@ -171,23 +178,28 @@ static bool benchmarkPhase(obs_source_t* source,unsigned w,unsigned h,unsigned f
         obs_leave_graphics();
         if(!ready)std::this_thread::sleep_for(std::chrono::milliseconds(2));
       } while(!ready&&Clock::now()<until);
-      if(!ready){ok=false;break;}
+      if(!ready){std::fprintf(stderr,"GPU query timed out at frame %u\n",i);ok=false;break;}
       GLuint64 begin=0,end=0;
       obs_enter_graphics();
       glGetQueryObjectui64v(queries[2*i],GL_QUERY_RESULT,&begin);
       glGetQueryObjectui64v(queries[2*i+1],GL_QUERY_RESULT,&end);
       obs_leave_graphics();
-      if(end<begin){ok=false;break;}
+      if(!begin||end<=begin){std::fprintf(stderr,"Invalid GPU timestamp at frame %u\n",i);ok=false;break;}
       gpu.push_back(double(end-begin)/1e6);
     }
   }
   obs_enter_graphics();
-  glDeleteQueries(GLsizei(queries.size()),queries.data());
+  if(gpuTiming)glDeleteQueries(GLsizei(queries.size()),queries.data());
   if(target)gs_texrender_destroy(target);
   obs_leave_graphics();
-  if(!ok||cpu.size()!=frames||gpu.size()!=frames)return false;
+  if(!ok||cpu.size()!=frames||(gpuTiming&&gpu.size()!=frames))return false;
   std::sort(cpu.begin(),cpu.end());std::sort(gpu.begin(),gpu.end());
   auto p95=[](const auto& v){return v[size_t(0.95*(v.size()-1))];};
+  if(!gpuTiming) {
+    std::printf("FFGL_BENCH %ux%u phase=%s n=%u cpu_p50=%.4f cpu_p95=%.4f gpu=unavailable\n",
+                w,h,phase,frames,cpu[cpu.size()/2],p95(cpu));
+    return true;
+  }
   std::printf("FFGL_BENCH %ux%u phase=%s n=%u cpu_p50=%.4f cpu_p95=%.4f gpu_p50=%.4f gpu_p95=%.4f gpu_max=%.4f\n",
               w,h,phase,frames,cpu[cpu.size()/2],p95(cpu),gpu[gpu.size()/2],p95(gpu),gpu.back());
   return true;
@@ -215,8 +227,15 @@ static bool benchmark(const char* gradient,const char* guest,unsigned w,unsigned
     auto wet=capture(source,w,h);
     obs_source_filter_remove(source,filter);
     auto dry=capture(source,w,h);
-    bool changed=!wet.empty()&&wet.size()==dry.size()&&!compare(dry,wet,0) &&
-      std::any_of(wet.begin(),wet.end(),[](const Pixel& p){return p[1]>128&&p[3]>250;});
+    size_t different=0, visible=0;
+    if(wet.size()==dry.size())for(size_t i=0;i<wet.size();i++) {
+      const auto& p=wet[i];const auto& q=dry[i];
+      if(p[3]>250 && std::max({p[0],p[1],p[2]})>8)++visible;
+      if(std::max({std::abs(int(p[0])-q[0]),std::abs(int(p[1])-q[1]),
+                   std::abs(int(p[2])-q[2])})>2)++different;
+    }
+    bool changed=wet.size()==size_t(w)*h && wet.size()==dry.size() &&
+      different>wet.size()/100 && visible>wet.size()/100;
     std::printf("FFGL_BENCH_OUTPUT %ux%u changed=%d\n",w,h,changed);
     ok &= changed;
     obs_source_release(filter);
@@ -389,6 +408,43 @@ int main(int argc,char **argv) {
     }
     obs_source_release(extended);
   }
+  bool sdrExtendedOk=false;
+  auto* sdrOnHdr=gradientSource("SDR on extended canvas",argv[3],64,64);
+  if(sdrOnHdr) {
+    settings=obs_data_create();
+    obs_data_set_string(settings,"ffgl_plugin",argv[4]);
+    obs_data_set_double(settings,"p_RE01_0",0.75);
+    auto* fx=obs_source_create("ffgl_effect","SDR on HDR effect",settings,nullptr);
+    obs_data_release(settings);
+    if(fx) {
+      obs_source_filter_add(sdrOnHdr,fx);
+      nextFrame();
+      const auto sdr=capture(sdrOnHdr,64,64);
+      // Check both libobs's negotiated HDR composition and the direct
+      // high-precision SDR target. The latter used to bypass the effect.
+      auto half=[](uint16_t x) {
+        const int e=(x>>10)&31, m=x&1023;
+        return (x&0x8000?-1.:1.)*std::ldexp(e?1.+m/1024.:m/1024.,e?e-15:-14);
+      };
+      sdrExtendedOk=sdr.size()==4096;
+      for(auto space:{GS_CS_SRGB_16F,GS_CS_709_EXTENDED}) {
+        const auto hdr=captureExtended(sdrOnHdr,space);
+        bool match=sdr.size()==4096&&hdr.size()==4096*8;
+        for(size_t i=0;i<sdr.size()&&match;i++)
+          for(size_t c=0;c<4;c++) {
+            double v=sdr[i][c]/255.;
+            if(c<3)v=v<=0.04045?v/12.92:std::pow((v+0.055)/1.055,2.4);
+            const auto j=i*8+c*2;
+            match &= std::abs(v-half(uint16_t(hdr[j])|(uint16_t(hdr[j+1])<<8)))<0.004;
+          }
+        std::printf("FFGL_SDR_DEST space=%d linear=%d\n",int(space),match);
+        sdrExtendedOk &= match;
+      }
+      obs_source_filter_remove(sdrOnHdr,fx);obs_source_release(fx);
+    }
+    obs_source_release(sdrOnHdr);
+  }
+  std::printf("FFGL_SDR_EXTENDED linear=%d\n",sdrExtendedOk);
   bool alphaOk=false;
   auto* alphaSource=gradientSource("Alpha gradient",argv[3],64,64);
   if(alphaSource) {
@@ -439,6 +495,28 @@ int main(int argc,char **argv) {
     }
     obs_source_release(alphaSource);
   }
+  bool generatorAlphaOk=false;
+  auto* generatorParent=gradientSource("Generator filter parent",argv[3],64,64);
+  auto* generatorReference=gradientSource("Generator alpha reference",argv[3],64,64);
+  if(generatorParent&&generatorReference) {
+    settings=obs_data_create();
+    obs_data_set_string(settings,"ffgl_plugin",argv[3]);
+    obs_data_set_double(settings,"p_RS01_3",0.5);
+    obs_data_set_double(settings,"p_RS01_7",0.5);
+    obs_source_update(generatorReference,settings);
+    auto* generatorFilter=obs_source_create("ffgl_effect","Generator alpha filter",settings,nullptr);
+    obs_data_release(settings);
+    if(generatorFilter) {
+      obs_source_filter_add(generatorParent,generatorFilter);
+      nextFrame();
+      generatorAlphaOk=compare(capture(generatorReference,64,64),capture(generatorParent,64,64),0)
+        && compare(capture(generatorReference,64,64,true),capture(generatorParent,64,64,true),0);
+      obs_source_filter_remove(generatorParent,generatorFilter);obs_source_release(generatorFilter);
+    }
+  }
+  if(generatorParent)obs_source_release(generatorParent);
+  if(generatorReference)obs_source_release(generatorReference);
+  std::printf("FFGL_GENERATOR_ALPHA match=%d\n",generatorAlphaOk);
   bool coldOk=true;
   if(const char* slow=std::getenv("OBS_FFGL_SLOW_FIXTURE")) {
     auto* coldSource=gradientSource("Cold load source",argv[3],64,64);
@@ -574,5 +652,5 @@ int main(int argc,char **argv) {
               live,independent,resized,bypass,restored);
   if(filter){obs_source_filter_remove(source,filter);obs_source_release(filter);}
   obs_source_release(source);obs_shutdown();
-  return filterCreated&&catalog&&metadata&&gradient&&correct==4096&&changed>0&&live&&independent&&resized&&bypass&&restored&&alphaOk&&extendedOk&&glState&&coldOk&&external?0:1;
+  return filterCreated&&catalog&&metadata&&gradient&&correct==4096&&changed>0&&live&&independent&&resized&&bypass&&restored&&alphaOk&&generatorAlphaOk&&extendedOk&&sdrExtendedOk&&glState&&coldOk&&external?0:1;
 }

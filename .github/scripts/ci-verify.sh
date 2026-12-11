@@ -5,6 +5,6 @@ root="$(cd "$(dirname "$0")/../.." && pwd)"
    "${MODULE:?}" == obs-ffgl && "${PUBLIC_NAME:?}" == obs-ffgl ]]
 export PYTHONDONTWRITEBYTECODE=1
 if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
-    sudo apt-get install -y --no-install-recommends libglew-dev patch
+    sudo apt-get install -y --no-install-recommends libglew-dev
 fi
 exec python3 "${OBS_CI_ENGINE_ROOT:?Pinned shared engine required}/scripts/standard_linux.py" "$root"

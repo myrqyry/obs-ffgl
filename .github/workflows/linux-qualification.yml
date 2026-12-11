@@ -21,7 +21,7 @@ jobs:
       profile: linux-obs32
       driver: caller
       engine-revision: 5d0705c4a6a12f7b95bd5084a13100c464356855
-      minimum-tests: 3
+      minimum-tests: 4
       checkout-submodules: true
       retry-safe-engine-artifacts: true
       upload-artifacts: false

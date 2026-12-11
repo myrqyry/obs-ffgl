@@ -3,8 +3,8 @@
 The Linux module is distributed as a combined work with libobs under the
 GPL-2.0-or-later terms; the project's own source remains under the original
 MIT license. Preserve LICENSE, COPYING-GPL-2.0, and all upstream notices.
-The source exporter includes committed host code, the build-time Oxbow
-patch, the required upstream Oxbow host/core and FFGL SDK sources at their
+The source exporter includes committed host code, the pinned Oxbow
+fork host/core and FFGL SDK sources at their
 recorded gitlinks, and SDK test examples. Unrelated Oxbow transports and
 SDK precompiled libraries are omitted. SOURCE-REVISIONS.txt records the
 exact revisions. Macroblock is a separately built, optional test fixture
@@ -13,9 +13,9 @@ and not part of the shipped host module.
 For a source package extracted to obs-ffgl/, the dependency sources are
 already present; no Git checkout or submodule downloads are needed.
 Use matching OBS 32.2 development/runtime libraries, libGL and GLEW
-development packages, CMake >= 3.21, a C++17 compiler, and patch.
+development packages, CMake >= 3.21, and a C++17 compiler.
 On Ubuntu 24.04 the ordinary build dependencies include build-essential,
-cmake, libglew-dev, libgl-dev, libopengl-dev, libsimde-dev and patch;
+cmake, libglew-dev, libgl-dev, libopengl-dev, libsimde-dev;
 install matching OBS development files separately.
 
     cmake -S obs-ffgl -B build -DCMAKE_BUILD_TYPE=Release
