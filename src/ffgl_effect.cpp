@@ -431,6 +431,14 @@ void FfglEffect::tick(float seconds) { time_ += seconds; }
 // cannot report the live instance's size — that is still zero at the point it
 // matters, and a source reporting 0x0 is never drawn and so never gets an
 // instance. Resolve from the settings instead.
+gs_color_space FfglEffect::colorSpace(size_t count, const gs_color_space* preferred) const {
+  if (mode_ == Mode::filter) {
+    if (auto* target = obs_filter_get_target(self_))
+      return obs_source_get_color_space(target, count, preferred);
+  }
+  return GS_CS_SRGB;
+}
+
 uint32_t FfglEffect::width() const {
   if (mode_ != Mode::source) return instanceWidth_;
   uint32_t width = 0, height = 0;
@@ -462,6 +470,15 @@ void FfglEffect::render() {
       return;
     }
 
+    // The guest path has an 8-bit SDR capture and output. Do not silently
+    // quantize extended-range or high-precision input into that path.
+    const enum gs_color_space preferred[] = {GS_CS_SRGB, GS_CS_SRGB_16F,
+                                             GS_CS_709_EXTENDED, GS_CS_709_SCRGB};
+    if (gs_get_color_space() != GS_CS_SRGB ||
+        obs_source_get_color_space(target, 4, preferred) != GS_CS_SRGB) {
+      obs_source_skip_video_filter(self_);
+      return;
+    }
     width = obs_source_get_base_width(target);
     height = obs_source_get_base_height(target);
     if (width == 0 || height == 0 || !ensureInstance(width, height)) {

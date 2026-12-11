@@ -62,6 +62,10 @@ obs_properties_t* filterProperties(void* data) {
 
 void filterTick(void* data, float seconds) { static_cast<FfglEffect*>(data)->tick(seconds); }
 
+enum gs_color_space filterColorSpace(void* data, size_t count, const enum gs_color_space* preferred) {
+  return static_cast<FfglEffect*>(data)->colorSpace(count, preferred);
+}
+
 void filterRender(void* data, gs_effect_t* effect) {
   UNUSED_PARAMETER(effect);
   static_cast<FfglEffect*>(data)->render();
@@ -121,6 +125,7 @@ bool obs_module_load(void) {
   ffglFilter.get_properties = filterProperties;
   ffglFilter.video_tick = filterTick;
   ffglFilter.video_render = filterRender;
+  ffglFilter.video_get_color_space = filterColorSpace;
 
   obs_register_source(&ffglFilter);
 

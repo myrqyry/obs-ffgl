@@ -70,6 +70,31 @@ static bool guardCheck() {
   std::printf("FFGL_GL_STATE clear=%d read_fbo=%d\n",clearOk,readOk);
   return clearOk&&readOk;
 }
+static std::vector<uint8_t> captureExtended(obs_source_t* source) {
+  std::vector<uint8_t> bytes;
+  obs_enter_graphics();
+  auto* target=gs_texrender_create(GS_RGBA16F,GS_ZS_NONE);
+  auto* stage=gs_stagesurface_create(64,64,GS_RGBA16F);
+  if(target&&stage&&gs_texrender_begin_with_color_space(target,64,64,GS_CS_709_EXTENDED)) {
+    vec4 clear{};gs_clear(GS_CLEAR_COLOR,&clear,0,0);
+    gs_projection_push();gs_matrix_push();gs_matrix_identity();
+    gs_ortho(0,64,0,64,-100,100);
+    gs_blend_state_push();gs_blend_function(GS_BLEND_ONE,GS_BLEND_ZERO);
+    obs_source_video_render(source);
+    gs_blend_state_pop();gs_matrix_pop();gs_projection_pop();
+    gs_texrender_end(target);
+    gs_stage_texture(stage,gs_texrender_get_texture(target));
+    uint8_t* data=nullptr;uint32_t pitch=0;
+    if(gs_stagesurface_map(stage,&data,&pitch)) {
+      for(unsigned y=0;y<64;y++)bytes.insert(bytes.end(),data+y*pitch,data+y*pitch+64*8);
+      gs_stagesurface_unmap(stage);
+    }
+  }
+  if(stage)gs_stagesurface_destroy(stage);
+  if(target)gs_texrender_destroy(target);
+  obs_leave_graphics();
+  return bytes;
+}
 static void nextFrame() {
   std::this_thread::sleep_for(std::chrono::milliseconds(120));
 }
@@ -89,6 +114,28 @@ static obs_source_t* gradientSource(const char* name,const char* path,unsigned w
   auto* result=obs_source_create("ffgl_source",name,settings,nullptr);
   obs_data_release(settings);
   return result;
+}
+static const char* hdrName(void*) { return "Qualification extended-range color"; }
+static uint32_t hdrSize(void*) { return 64; }
+static gs_color_space hdrSpace(void*,size_t,const gs_color_space*) { return GS_CS_709_EXTENDED; }
+static void* hdrCreate(obs_data_t*,obs_source_t*) {
+  // IEEE binary16: RGB 2.0, 0.5, 0.25, alpha 1.0, beyond SDR white.
+  std::array<uint16_t,64*64*4> pixels{};
+  for(size_t i=0;i<pixels.size();i+=4) {
+    pixels[i]=0x4000;pixels[i+1]=0x3800;pixels[i+2]=0x3400;pixels[i+3]=0x3c00;
+  }
+  const uint8_t* data=reinterpret_cast<const uint8_t*>(pixels.data());
+  obs_enter_graphics();
+  auto* texture=gs_texture_create(64,64,GS_RGBA16F,1,&data,0);
+  obs_leave_graphics();
+  return texture;
+}
+static void hdrDestroy(void* data) {
+  obs_enter_graphics();gs_texture_destroy(static_cast<gs_texture_t*>(data));obs_leave_graphics();
+}
+static void hdrRender(void* data,gs_effect_t*) {
+  auto* effect=obs_get_base_effect(OBS_EFFECT_DEFAULT);
+  while(gs_effect_loop(effect,"Draw"))obs_source_draw(static_cast<gs_texture_t*>(data),0,0,64,64,false);
 }
 static const char* toneName(void*) { return "Qualification tone"; }
 static void* toneCreate(obs_data_t*,obs_source_t* source) { return source; }
@@ -119,6 +166,13 @@ int main(int argc,char **argv) {
   v.base_width=v.output_width=64;v.base_height=v.output_height=64;
   v.output_format=VIDEO_FORMAT_RGBA; v.scale_type=OBS_SCALE_DISABLE;
   if(obs_reset_video(&v)!=OBS_VIDEO_SUCCESS){obs_shutdown();return 3;}
+  obs_source_info hdrInfo{};
+  hdrInfo.id="ffgl_test_hdr";hdrInfo.type=OBS_SOURCE_TYPE_INPUT;
+  hdrInfo.output_flags=OBS_SOURCE_VIDEO|OBS_SOURCE_CUSTOM_DRAW|OBS_SOURCE_SRGB;
+  hdrInfo.get_name=hdrName;hdrInfo.create=hdrCreate;hdrInfo.destroy=hdrDestroy;
+  hdrInfo.get_width=hdrSize;hdrInfo.get_height=hdrSize;
+  hdrInfo.video_get_color_space=hdrSpace;hdrInfo.video_render=hdrRender;
+  obs_register_source(&hdrInfo);
   obs_module_t *module=nullptr;
   int rc=obs_open_module(&module,argv[1],argv[2]);
   if(rc!=MODULE_SUCCESS || !obs_init_module(module)){std::printf("module failure %d\n",rc);obs_shutdown();return 4;}
@@ -196,6 +250,25 @@ int main(int argc,char **argv) {
       restored=compare(expected,capture(source,96,48),-128);
       obs_source_release(wide);
     }
+  }
+  bool extendedOk=false;
+  auto* extended=obs_source_create("ffgl_test_hdr","Extended-range source",nullptr,nullptr);
+  if(extended) {
+    const auto before=captureExtended(extended);
+    settings=obs_data_create();
+    obs_data_set_string(settings,"ffgl_plugin",argv[4]);
+    obs_data_set_double(settings,"p_RE01_0",0.75);
+    auto* fx=obs_source_create("ffgl_effect","Extended canvas effect",settings,nullptr);
+    obs_data_release(settings);
+    if(fx) {
+      obs_source_filter_add(extended,fx);
+      const auto after=captureExtended(extended);
+      extendedOk=before.size()==64*64*8 && before==after &&
+        before[0]==0 && before[1]==0x40;
+      std::printf("FFGL_EXTENDED bypass=%d bytes=%zu\n",extendedOk,after.size());
+      obs_source_filter_remove(extended,fx);obs_source_release(fx);
+    }
+    obs_source_release(extended);
   }
   bool alphaOk=false;
   auto* alphaSource=gradientSource("Alpha gradient",argv[3],64,64);
@@ -382,5 +455,5 @@ int main(int argc,char **argv) {
               live,independent,resized,bypass,restored);
   if(filter){obs_source_filter_remove(source,filter);obs_source_release(filter);}
   obs_source_release(source);obs_shutdown();
-  return filterCreated&&catalog&&metadata&&gradient&&correct==4096&&changed>0&&live&&independent&&resized&&bypass&&restored&&alphaOk&&glState&&coldOk&&external?0:1;
+  return filterCreated&&catalog&&metadata&&gradient&&correct==4096&&changed>0&&live&&independent&&resized&&bypass&&restored&&alphaOk&&extendedOk&&glState&&coldOk&&external?0:1;
 }

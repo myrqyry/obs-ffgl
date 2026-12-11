@@ -173,3 +173,23 @@ join happen in update/destruction, not in video_render; lifecycle changes
 can still incur short waits. This test does not establish all guest buffer
 conventions, stereo behavior, 44.1 kHz input, performance under load, or
 long-duration race/sanitizer coverage. No installation or remote publication.
+
+## Extended-range safety and user installation
+
+FFGL's tested processing path is 8-bit SDR. The filter now advertises
+the underlying source's color space and bypasses non-SRGB input or
+render contexts rather than silently reducing precision. The isolated
+probe registers a real extended-range libobs source with RGBA16F values
+(2.0, 0.5, 0.25, 1.0). The previously installed module failed the
+byte-identical bypass test; the new module preserves all 32768 bytes
+on Mesa and NVIDIA. This does not implement native HDR FFGL processing.
+SDR filters can still be composed into an HDR canvas by libobs's own
+color-space conversion. Full HDR display, HDR generator behavior and
+other high-precision sources are not independently qualified.
+
+The installed user module is under
+~/.config/obs-studio/plugins/obs-ffgl; native Macroblock, Gradients and
+AddSubtract are under ~/.local/share/FreeFrame. The fork retains upstream
+history and uses the aster/linux-qualification branch. No upstream push
+or release publication. CTest 2/2 passed and the NVIDIA isolated probe
+passed the prior visual, audio, cold-load and extended-range checks.

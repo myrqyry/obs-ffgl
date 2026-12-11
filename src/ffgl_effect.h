@@ -59,6 +59,7 @@ class FfglEffect {
   void render();
   void tick(float seconds);
 
+  gs_color_space colorSpace(size_t count, const gs_color_space* preferred) const;
   uint32_t width() const;
   uint32_t height() const;
 
