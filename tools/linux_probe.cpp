@@ -13,6 +13,8 @@
 #include <vector>
 #include <thread>
 #include <chrono>
+#include <cmath>
+#include <util/platform.h>
 using Pixel=std::array<unsigned char,4>;
 static std::vector<Pixel> capture(obs_source_t *s, unsigned w, unsigned h, bool composite=false) {
   std::vector<Pixel> result;
@@ -88,8 +90,31 @@ static obs_source_t* gradientSource(const char* name,const char* path,unsigned w
   obs_data_release(settings);
   return result;
 }
+static const char* toneName(void*) { return "Qualification tone"; }
+static void* toneCreate(obs_data_t*,obs_source_t* source) { return source; }
+static void toneDestroy(void*) {}
+static void feedTone(obs_source_t* source,float amplitude) {
+  std::array<float,480> pcm{};
+  obs_source_audio audio{};
+  audio.data[0]=reinterpret_cast<const uint8_t*>(pcm.data());
+  audio.frames=pcm.size(); audio.speakers=SPEAKERS_MONO;
+  audio.format=AUDIO_FORMAT_FLOAT_PLANAR; audio.samples_per_sec=48000;
+  for(int block=0;block<70;block++) {
+    for(size_t i=0;i<pcm.size();i++)pcm[i]=amplitude*std::sin(2.0*3.141592653589793*120.0*(block*480+i)/48000.0);
+    audio.timestamp=os_gettime_ns();
+    obs_source_output_audio(source,&audio);
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+}
 int main(int argc,char **argv) {
   if((argc!=5 && argc!=6) || !obs_startup("en-US",nullptr,nullptr))return 2;
+  obs_audio_info ai{}; ai.samples_per_sec=48000; ai.speakers=SPEAKERS_STEREO;
+  if(!obs_reset_audio(&ai)){obs_shutdown();return 6;}
+  obs_source_info toneInfo{};
+  toneInfo.id="ffgl_test_tone";toneInfo.type=OBS_SOURCE_TYPE_INPUT;
+  toneInfo.output_flags=OBS_SOURCE_AUDIO;toneInfo.get_name=toneName;
+  toneInfo.create=toneCreate;toneInfo.destroy=toneDestroy;
+  obs_register_source(&toneInfo);
   obs_video_info v{}; v.graphics_module="libobs-opengl"; v.fps_num=30;v.fps_den=1;
   v.base_width=v.output_width=64;v.base_height=v.output_height=64;
   v.output_format=VIDEO_FORMAT_RGBA; v.scale_type=OBS_SCALE_DISABLE;
@@ -301,6 +326,54 @@ int main(int argc,char **argv) {
       const bool colored=!wet.empty()&&(wet[0][0]+wet[0][1]+wet[0][2]>100);
       external &= dryOk && flat && opaque && colored && altered>4000;
       std::printf("FFGL_MACROBLOCK dry=%d flat=%d opaque=%d colored=%d changed=%u\n",dryOk,flat,opaque,colored,altered);
+      // Test through OBS's actual mix, not a fabricated FFT injected into the guest.
+      settings=obs_data_create();
+      obs_data_set_double(settings,"p_MB01_0",0.0);
+      obs_data_set_double(settings,"p_MB01_3",0.0);
+      obs_data_set_double(settings,"p_MB01_14",1.0);
+      obs_data_set_double(settings,"p_MB01_15",1.0);
+      obs_data_set_double(settings,"p_MB01_18",0.0);
+      obs_data_set_int(settings,"ffgl_audio_mix",1);
+      obs_source_update(mb,settings);obs_data_release(settings);
+      auto* tone=obs_source_create("ffgl_test_tone","Test tone",nullptr,nullptr);
+      auto* audioProps=obs_source_properties(mb);
+      const bool audioControl=audioProps && obs_properties_get(audioProps,"ffgl_audio_mix");
+      if(audioProps)obs_properties_destroy(audioProps);
+      bool audioOk=false;
+      if(tone) {
+        obs_source_set_audio_mixers(tone,1);
+        obs_set_output_source(0,tone);
+        feedTone(tone,0.0f);nextFrame();
+        const auto silent=capture(other,64,64);
+        feedTone(tone,0.8f);
+        const auto sounding=capture(other,64,64);
+        unsigned difference=0;
+        if(silent.size()==4096&&sounding.size()==4096)
+          for(size_t i=0;i<silent.size();i++)if(silent[i]!=sounding[i])++difference;
+        // Disable smoothing for the track isolation check; select a track
+        // that the tone is explicitly not routed to.
+        settings=obs_data_create();
+        obs_data_set_int(settings,"ffgl_audio_mix",2);
+        obs_data_set_double(settings,"p_MB01_19",0.0);
+        obs_source_update(mb,settings);obs_data_release(settings);
+        feedTone(tone,0.8f);
+        const bool isolated=compare(baseline,capture(other,64,64),0);
+        settings=obs_data_create();
+        obs_data_set_int(settings,"ffgl_audio_mix",1);
+        obs_source_update(mb,settings);obs_data_release(settings);
+        feedTone(tone,0.8f);
+        const bool reenabled=!compare(baseline,capture(other,64,64),0);
+        settings=obs_data_create();
+        obs_data_set_int(settings,"ffgl_audio_mix",0);
+        obs_source_update(mb,settings);obs_data_release(settings);
+        feedTone(tone,0.8f);
+        const bool disabled=compare(baseline,capture(other,64,64),0);
+        audioOk=audioControl&&compare(baseline,silent,0)&&difference>512&&isolated&&reenabled&&disabled;
+        std::printf("FFGL_AUDIO_ROUTING control=%d isolated=%d reenabled=%d disabled=%d\n",audioControl,isolated,reenabled,disabled);
+        std::printf("FFGL_AUDIO silence=%d tone_changed=%u\n",compare(baseline,silent,0),difference);
+        obs_set_output_source(0,nullptr);obs_source_release(tone);
+      }
+      external &= audioOk;
       obs_source_filter_remove(other,mb);obs_source_release(mb);
     } else external=false;
   } else if(argc==6)external=false;

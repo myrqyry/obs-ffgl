@@ -28,6 +28,7 @@
 
 #include <ffgl/ffgl_host.h>
 #include "ffgl_catalog.h"
+#include "audio_spectrum.h"
 
 namespace obsffgl {
 
@@ -114,6 +115,9 @@ class FfglEffect {
   std::vector<std::string> textPushed_;
   bool paramsDirty_ = true;
 
+  std::shared_ptr<AudioSpectrum> audio_;
+  int audioMix_ = 0;
+  Spectrum spectrum_{};
   double time_ = 0.0;
 
   // One complaint per broken configuration, not one per frame.

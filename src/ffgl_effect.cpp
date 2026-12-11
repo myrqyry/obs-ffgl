@@ -94,6 +94,7 @@ FfglEffect::~FfglEffect() {
 
 void FfglEffect::defaults(obs_data_t* settings, Mode mode) {
   obs_data_set_default_string(settings, kPluginKey, "");
+  obs_data_set_default_int(settings, "ffgl_audio_mix", 0);
   if (mode == Mode::source) {
     obs_data_set_default_int(settings, kWidthKey, 0);
     obs_data_set_default_int(settings, kHeightKey, 0);
@@ -118,6 +119,12 @@ void FfglEffect::update(obs_data_t* settings) {
     requestedHeight_ = static_cast<uint32_t>(obs_data_get_int(settings, kHeightKey));
   }
 
+  const int mix = static_cast<int>(obs_data_get_int(settings, "ffgl_audio_mix"));
+  if (mix != audioMix_) {
+    audioMix_ = mix;
+    audio_ = mix >= 1 && mix <= MAX_AUDIO_MIXES ? acquireAudioSpectrum(mix - 1) : nullptr;
+    spectrum_ = {};
+  }
   if (library_ && loadedPath_ == requestedPath_) readParams(settings);
 }
 
@@ -194,6 +201,18 @@ obs_properties_t* FfglEffect::properties() {
   obs_data_release(settings);
   auto* selected = selection ? selection->ready.load(std::memory_order_acquire) : nullptr;
   if (!selected) return props;
+  const auto& params = selected->info().params;
+  if (std::any_of(params.begin(), params.end(), [](const auto& p) {
+        return p.type == FF_TYPE_BUFFER && p.bufferUsage == FF_USAGE_FFT && p.bufferSize;
+      })) {
+    auto* audio = obs_properties_add_list(props, "ffgl_audio_mix", obs_module_text("AudioMix"),
+                                           OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
+    obs_property_list_add_int(audio, obs_module_text("AudioMix.Disabled"), 0);
+    for (int i = 1; i <= MAX_AUDIO_MIXES; ++i) {
+      std::string label = std::string(obs_module_text("AudioMix.Track")) + " " + std::to_string(i);
+      obs_property_list_add_int(audio, label.c_str(), i);
+    }
+  }
 
   // Parameters go into the plugin's own groups, in the order the groups first
   // appear, so the dialog reads the way the plugin's author laid it out and
@@ -528,6 +547,12 @@ void FfglEffect::render() {
     resetForPlugin();
 
     pushDirtyParams();
+    readAudioSpectrum(audio_, spectrum_);
+    for (const auto& param : library_->info().params) {
+      if (param.type != FF_TYPE_BUFFER || param.bufferUsage != FF_USAGE_FFT) continue;
+      for (uint32_t i = 0; i < param.bufferSize; ++i)
+        instance_->setParamElement(param.index, i, spectrumElement(spectrum_, i, param.bufferSize));
+    }
     if (library_->info().supportsSetTime) instance_->setTime(time_);
 
     glViewport(0, 0, static_cast<GLsizei>(width), static_cast<GLsizei>(height));

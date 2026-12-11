@@ -131,3 +131,45 @@ module shutdown. Failure entries are cached for the process lifetime; no
 hot-reload or in-process sandbox is provided. Native modules must be trusted.
 HDR, full concurrency/sanitizer coverage, audio buffers, macOS regression
 qualification and shared CI/release packaging remain open.
+
+## FFT audio input
+
+FFGL plugins declaring FF_TYPE_BUFFER / FF_USAGE_FFT now expose "Audio
+spectrum input": Disabled (default), or OBS output audio track 1 through 6.
+A shared capture/analysis worker per selected track receives float mono
+48 kHz PCM via libobs's audio_output_connect. The audio callback only copies
+into a bounded SPSC ring; a worker calculates a Hann-windowed 4096-sample
+radix-2 FFT, with 1024-sample update hop. Peak magnitudes are normalized to
+0..1 and grouped into 64 logarithmic bands, 20–250 Hz (8 bins), 250–2500 Hz
+(20 bins), 2500–20000 Hz (36 bins), matching Macroblock's low/mid/high
+indices. Other declared buffer lengths are aggregated or interpolated.
+The render path reads a non-waiting atomic snapshot and writes elements
+through FF_SET_PARAMETER_ELEMENT_VALUE. No FFT or PCM allocation occurs
+in rendering. Disabled tracks receive zeroes; silence naturally clears
+the spectrum. Missing input callbacks expire after 200 ms.
+
+Oxbow remains pinned to its original gitlink. The small host ABI extension
+is tracked as patches/oxbow-fft-buffer.patch and applied to a generated
+build-directory copy of the canonical upstream host; the submodule is
+untouched. This is a portable local qualification patch, not an upstream
+merge. A future upstream/fork commit can replace the patch and generated
+copy. CMake requires patch at configure time.
+
+The optional real Macroblock test now creates a real libobs audio input,
+routes a 120 Hz tone to OBS track 1 and compares rendered frames.
+The baseline before audio implementation had zero changed pixels.
+After implementation, silence preserves the image and the tone changes
+4096/4096 pixels. Track 2 isolates the tone, switching back restores
+reactivity, disabling input restores the silent image, and the properties
+control exists. Both Mesa and RTX 2070 SUPER pass. Enable the external
+CTest via -DOBS_FFGL_MACROBLOCK_FIXTURE=/absolute/path/to/libMacroblock.so.
+Local CTest: 2/2 passed, including the independent upstream guest.
+NVIDIA log: audio-routing-nvidia.log.
+
+Limits: the 64-band mapping is our documented approximation, not a measured
+match for Resolume's FFT levels/spacing. Audio track selection is not an
+individual-source selector. Connection/disconnection and worker creation/
+join happen in update/destruction, not in video_render; lifecycle changes
+can still incur short waits. This test does not establish all guest buffer
+conventions, stereo behavior, 44.1 kHz input, performance under load, or
+long-duration race/sanitizer coverage. No installation or remote publication.
