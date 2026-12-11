@@ -6,15 +6,15 @@
 // FFGL instance, the textures, the parameter values — and nothing that is
 // shared. Libraries are shared and live in ffgl_catalog.
 //
-// **The thread split is the thing to keep straight.** OBS calls `update` and
-// `properties` on the UI thread and `render`/`tick` on the graphics thread,
-// and only the graphics thread has a GL context. So:
+// **The thread split is the thing to keep straight.** OBS defers video `update` to
+// the video thread after creation; properties may run on the UI thread.
+// Only video_render has the graphics context automatically. So:
 //
 //   - `update` records what the operator asked for. It never creates or
 //     destroys an FFGL instance, because FF_INSTANTIATE_GL needs a context.
 //   - `render` notices the request has changed and acts on it, on the thread
-//     that can. A plugin swap therefore takes effect on the next frame, not
-//     inside the settings dialog.
+//     that can. A plugin swap takes effect once the loader ticket is ready;
+//     pending filters bypass. GL instance creation remains on the render thread.
 //
 // Getting this backwards produces a plugin that works until someone changes a
 // setting while the scene is live, which is the worst time to find out.
@@ -27,6 +27,8 @@
 #include <obs-module.h>
 
 #include <ffgl/ffgl_host.h>
+#include "ffgl_catalog.h"
+#include "audio_spectrum.h"
 
 namespace obsffgl {
 
@@ -57,6 +59,7 @@ class FfglEffect {
   void render();
   void tick(float seconds);
 
+  gs_color_space colorSpace(size_t count, const gs_color_space* preferred) const;
   uint32_t width() const;
   uint32_t height() const;
 
@@ -76,12 +79,13 @@ class FfglEffect {
 
   /// Add one parameter's widget to `props` — which is the group's property
   /// list, not necessarily the root one.
-  void addParamProperty(obs_properties_t* props, const oxbow::FfglParam& param);
+  void addParamProperty(obs_properties_t* props, const oxbow::FfglParam& param, const std::string& id);
 
   /// The obs_data key for one FFGL parameter. Namespaced by the plugin's own
   /// four-character id so that switching plugin and switching back does not
   /// find the other plugin's values sitting in the same slots.
-  std::string paramKey(const oxbow::FfglParam& param) const;
+  static std::string paramKey(const oxbow::FfglParam& param, const std::string& id);
+  void readParams(obs_data_t* settings);
 
   /// Where the frame size comes from. A filter inherits it from whatever it
   /// is filtering; a source has nothing to inherit and must be told.
@@ -90,8 +94,9 @@ class FfglEffect {
   obs_source_t* self_ = nullptr;
   Mode mode_ = Mode::filter;
 
-  // What the operator asked for (UI thread writes, graphics thread reads).
+  // What the operator asked for (creation / deferred video update).
   std::string requestedPath_;
+  LibraryRequest requestedLibrary_;
   uint32_t requestedWidth_ = 0;   //!< source mode; 0 means "follow the canvas"
   uint32_t requestedHeight_ = 0;
 
@@ -102,6 +107,7 @@ class FfglEffect {
 
   gs_texrender_t* inputRender_ = nullptr;
   gs_texture_t* outputTexture_ = nullptr;
+  gs_effect_t* linearOutput_ = nullptr;
   uint32_t instanceWidth_ = 0;
   uint32_t instanceHeight_ = 0;
 
@@ -111,6 +117,9 @@ class FfglEffect {
   std::vector<std::string> textPushed_;
   bool paramsDirty_ = true;
 
+  std::shared_ptr<AudioSpectrum> audio_;
+  int audioMix_ = 0;
+  Spectrum spectrum_{};
   double time_ = 0.0;
 
   // One complaint per broken configuration, not one per frame.

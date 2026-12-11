@@ -89,42 +89,51 @@ FfglEffect::~FfglEffect() {
   destroyInstance();
   if (inputRender_ != nullptr) gs_texrender_destroy(inputRender_);
   if (outputTexture_ != nullptr) gs_texture_destroy(outputTexture_);
+  if (linearOutput_) gs_effect_destroy(linearOutput_);
   obs_leave_graphics();
 }
 
 void FfglEffect::defaults(obs_data_t* settings, Mode mode) {
   obs_data_set_default_string(settings, kPluginKey, "");
+  obs_data_set_default_int(settings, "ffgl_audio_mix", 0);
   if (mode == Mode::source) {
     obs_data_set_default_int(settings, kWidthKey, 0);
     obs_data_set_default_int(settings, kHeightKey, 0);
   }
 }
 
-std::string FfglEffect::paramKey(const oxbow::FfglParam& param) const {
+std::string FfglEffect::paramKey(const oxbow::FfglParam& param, const std::string& id) {
   char key[64];
-  const std::string& id = library_ != nullptr ? library_->info().uniqueId : std::string("none");
   std::snprintf(key, sizeof(key), "p_%s_%u", id.c_str(), param.index);
   return key;
 }
 
 void FfglEffect::update(obs_data_t* settings) {
-  requestedPath_ = obs_data_get_string(settings, kPluginKey);
+  const std::string path = obs_data_get_string(settings, kPluginKey);
+  if (path != requestedPath_) {
+    requestedPath_ = path;
+    requestedLibrary_ = requestLibrary(path);
+  }
 
   if (mode_ == Mode::source) {
     requestedWidth_ = static_cast<uint32_t>(obs_data_get_int(settings, kWidthKey));
     requestedHeight_ = static_cast<uint32_t>(obs_data_get_int(settings, kHeightKey));
   }
 
-  // Parameter values are read here rather than in render so that the graphics
-  // thread never touches obs_data. The vectors are sized by ensureInstance, so
-  // before the first frame there is nothing to read into — which is fine, the
-  // first render calls back into update through obs_source_update_properties.
-  if (library_ == nullptr) return;
+  const int mix = static_cast<int>(obs_data_get_int(settings, "ffgl_audio_mix"));
+  if (mix != audioMix_) {
+    audioMix_ = mix;
+    audio_ = mix >= 1 && mix <= MAX_AUDIO_MIXES ? acquireAudioSpectrum(mix - 1) : nullptr;
+    spectrum_ = {};
+  }
+  if (library_ && loadedPath_ == requestedPath_) readParams(settings);
+}
 
+void FfglEffect::readParams(obs_data_t* settings) {
   const std::vector<oxbow::FfglParam>& params = library_->info().params;
   for (size_t i = 0; i < params.size() && i < paramValues_.size(); ++i) {
     const oxbow::FfglParam& param = params[i];
-    const std::string key = paramKey(param);
+    const std::string key = paramKey(param, library_->info().uniqueId);
 
     // A key the operator has never touched is *absent*, and obs_data_get_*
     // answers 0 for absent — which would push 0 into every parameter of a
@@ -187,7 +196,24 @@ obs_properties_t* FfglEffect::properties() {
   help += "\nSet OBS_FFGL_PATH to add directories.";
   obs_property_set_long_description(list, help.c_str());
 
-  if (library_ == nullptr) return props;
+  // UI reads the selected immutable metadata, not the render-owned instance.
+  obs_data_t* settings = obs_source_get_settings(self_);
+  auto selection = requestLibrary(obs_data_get_string(settings, kPluginKey));
+  obs_data_release(settings);
+  auto* selected = selection ? selection->ready.load(std::memory_order_acquire) : nullptr;
+  if (!selected) return props;
+  const auto& params = selected->info().params;
+  if (std::any_of(params.begin(), params.end(), [](const auto& p) {
+        return p.type == FF_TYPE_BUFFER && p.bufferUsage == FF_USAGE_FFT && p.bufferSize;
+      })) {
+    auto* audio = obs_properties_add_list(props, "ffgl_audio_mix", obs_module_text("AudioMix"),
+                                           OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
+    obs_property_list_add_int(audio, obs_module_text("AudioMix.Disabled"), 0);
+    for (int i = 1; i <= MAX_AUDIO_MIXES; ++i) {
+      std::string label = std::string(obs_module_text("AudioMix.Track")) + " " + std::to_string(i);
+      obs_property_list_add_int(audio, label.c_str(), i);
+    }
+  }
 
   // Parameters go into the plugin's own groups, in the order the groups first
   // appear, so the dialog reads the way the plugin's author laid it out and
@@ -195,7 +221,7 @@ obs_properties_t* FfglEffect::properties() {
   std::vector<std::string> groupOrder;
   std::map<std::string, obs_properties_t*> groups;
 
-  const oxbow::FfglInfo& info = library_->info();
+  const oxbow::FfglInfo& info = selected->info();
   for (const oxbow::FfglParam& param : info.params) {
     obs_properties_t* target = props;
     if (!param.group.empty()) {
@@ -206,7 +232,7 @@ obs_properties_t* FfglEffect::properties() {
       }
       target = existing->second;
     }
-    addParamProperty(target, param);
+    addParamProperty(target, param, info.uniqueId);
   }
 
   for (const std::string& name : groupOrder) {
@@ -217,8 +243,8 @@ obs_properties_t* FfglEffect::properties() {
   return props;
 }
 
-void FfglEffect::addParamProperty(obs_properties_t* props, const oxbow::FfglParam& param) {
-  const std::string key = paramKey(param);
+void FfglEffect::addParamProperty(obs_properties_t* props, const oxbow::FfglParam& param, const std::string& id) {
+  const std::string key = paramKey(param, id);
   const char* label = param.name.c_str();
 
   if (isToggleType(param.type)) {
@@ -262,7 +288,11 @@ void FfglEffect::addParamProperty(obs_properties_t* props, const oxbow::FfglPara
 }
 
 void FfglEffect::destroyInstance() {
-  instance_.reset();
+  // Guest DeInitGL can change bindings just like ProcessOpenGL.
+  {
+    GlStateGuard guard;
+    instance_.reset();
+  }
   library_ = nullptr;
   loadedPath_.clear();
   instanceWidth_ = 0;
@@ -270,15 +300,17 @@ void FfglEffect::destroyInstance() {
 }
 
 bool FfglEffect::ensureInstance(uint32_t width, uint32_t height) {
-  if (requestedPath_.empty()) return false;
+  if (requestedPath_.empty()) {
+    if (instance_ || library_) destroyInstance();
+    return false;
+  }
 
   if (loadedPath_ != requestedPath_) {
-    destroyInstance();
+    if (instance_ || library_) destroyInstance();
+    auto* ready = requestedLibrary_ ? requestedLibrary_->ready.load(std::memory_order_acquire) : nullptr;
+    if (!ready) return false;
     reportedFailure_ = false;
-
-    std::string error;
-    library_ = acquire(requestedPath_, error);
-    if (library_ == nullptr) return false;
+    library_ = ready;
 
     loadedPath_ = requestedPath_;
 
@@ -308,7 +340,7 @@ bool FfglEffect::ensureInstance(uint32_t width, uint32_t height) {
 
     // Now that the parameter table exists, read the saved values into it.
     if (obs_data_t* settings = obs_source_get_settings(self_)) {
-      update(settings);
+      readParams(settings);
       obs_data_release(settings);
     }
   }
@@ -316,12 +348,19 @@ bool FfglEffect::ensureInstance(uint32_t width, uint32_t height) {
   // FFGL plugins size their internal buffers from the viewport they were
   // instantiated with, so a resolution change is a teardown, not a resize.
   if (instance_ != nullptr && (instanceWidth_ != width || instanceHeight_ != height)) {
+    GlStateGuard guard;
     instance_.reset();
   }
 
   if (instance_ == nullptr) {
     std::string error;
-    instance_ = library_->createInstance(width, height, error);
+    {
+      // InitGL may clear the active shader or VAO, including when a second
+      // instance starts while libobs still caches those bindings.
+      GlStateGuard guard;
+      resetForPlugin();
+      instance_ = library_->createInstance(width, height, error);
+    }
     if (instance_ == nullptr) {
       if (!reportedFailure_) {
         blog(LOG_WARNING, "[obs-ffgl] %s: %s", loadedPath_.c_str(), error.c_str());
@@ -356,7 +395,9 @@ bool FfglEffect::ensureInstance(uint32_t width, uint32_t height) {
   }
 
   if (inputRender_ == nullptr) {
-    inputRender_ = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
+    // FFGL samples the raw native texture, without libobs's linear
+    // texture view. UNORM prevents an unintended sRGB decode in the guest.
+    inputRender_ = gs_texrender_create(GS_RGBA_UNORM, GS_ZS_NONE);
     if (inputRender_ == nullptr) return false;
   }
 
@@ -391,6 +432,14 @@ void FfglEffect::tick(float seconds) { time_ += seconds; }
 // cannot report the live instance's size — that is still zero at the point it
 // matters, and a source reporting 0x0 is never drawn and so never gets an
 // instance. Resolve from the settings instead.
+gs_color_space FfglEffect::colorSpace(size_t count, const gs_color_space* preferred) const {
+  if (mode_ == Mode::filter) {
+    if (auto* target = obs_filter_get_target(self_))
+      return obs_source_get_color_space(target, count, preferred);
+  }
+  return GS_CS_SRGB;
+}
+
 uint32_t FfglEffect::width() const {
   if (mode_ != Mode::source) return instanceWidth_;
   uint32_t width = 0, height = 0;
@@ -409,6 +458,7 @@ void FfglEffect::render() {
   uint32_t width = 0;
   uint32_t height = 0;
   GLuint inputName = 0;
+  const auto destinationSpace = gs_get_color_space();
 
   if (mode_ == Mode::source) {
     resolveSourceSize(width, height);
@@ -422,10 +472,49 @@ void FfglEffect::render() {
       return;
     }
 
+    // The guest path has an 8-bit SDR capture and output. Do not silently
+    // quantize extended-range or high-precision input into that path.
+    const enum gs_color_space preferred[] = {GS_CS_SRGB, GS_CS_SRGB_16F,
+                                             GS_CS_709_EXTENDED, GS_CS_709_SCRGB};
+    if (obs_source_get_color_space(target, 4, preferred) != GS_CS_SRGB) {
+      obs_source_skip_video_filter(self_);
+      return;
+    }
     width = obs_source_get_base_width(target);
     height = obs_source_get_base_height(target);
     if (width == 0 || height == 0 || !ensureInstance(width, height)) {
       obs_source_skip_video_filter(self_);
+      return;
+    }
+  }
+
+  // Convert SDR guest output to the linear destination only when required.
+  // The raw FFGL texture is nonlinear, and premultiplied effect RGB must
+  // be divided before (not after) applying the sRGB transfer function.
+  if (destinationSpace != GS_CS_SRGB && !linearOutput_) {
+    static const char* shader = R"(
+uniform float4x4 ViewProj;
+uniform texture2d image;
+uniform float multiplier;
+uniform bool divide_alpha;
+sampler_state sam { Filter=Linear; AddressU=Clamp; AddressV=Clamp; };
+struct Vertex { float4 pos:POSITION; float2 uv:TEXCOORD0; };
+Vertex VS(Vertex v) { v.pos=mul(float4(v.pos.xyz,1.0),ViewProj); return v; }
+float linear(float x) { return x<=0.04045 ? x/12.92 : pow((x+0.055)/1.055,2.4); }
+float4 PS(Vertex v):TARGET {
+  float4 c=image.Sample(sam,v.uv);
+  if(divide_alpha) c.rgb=c.a>0.0 ? c.rgb/c.a : float3(0.0,0.0,0.0);
+  c.rgb=float3(linear(c.r),linear(c.g),linear(c.b))*multiplier;
+  return c;
+}
+technique Draw { pass { vertex_shader=VS(v); pixel_shader=PS(v); } }
+)";
+    char* error=nullptr;
+    linearOutput_=gs_effect_create(shader,"ffgl-linear-output",&error);
+    if(!linearOutput_)blog(LOG_WARNING,"[obs-ffgl] SDR output conversion failed: %s",error?error:"unknown");
+    bfree(error);
+    if(!linearOutput_) {
+      if(mode_==Mode::filter)obs_source_skip_video_filter(self_);
       return;
     }
   }
@@ -486,7 +575,7 @@ void FfglEffect::render() {
   // `set_current_fbo` -> `gl_bind_framebuffer`), not at the next draw.
   gs_texture_t* previousTarget = gs_get_render_target();
   gs_zstencil_t* previousZs = gs_get_zstencil_target();
-  gs_set_render_target(outputTexture_, nullptr);
+  gs_set_render_target_with_color_space(outputTexture_, nullptr, GS_CS_SRGB);
 
   GLint hostFbo = 0;
   glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &hostFbo);
@@ -497,15 +586,23 @@ void FfglEffect::render() {
   // which is both. Match it: an FFGL plugin is entitled to assume the two
   // agree, and the SDK's own scoped-binding helpers save and restore with
   // GL_FRAMEBUFFER.
-  glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(hostFbo));
+  // Bind both targets inside the guard so the prior read FBO is restored.
 
   // ---- 3. run the plugin --------------------------------------------------
   bool rendered = false;
   {
     GlStateGuard guard;
+    glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(hostFbo));
     resetForPlugin();
 
     pushDirtyParams();
+    // A contested snapshot leaves the last consistent frame intact by design.
+    (void)readAudioSpectrum(audio_, spectrum_);
+    for (const auto& param : library_->info().params) {
+      if (param.type != FF_TYPE_BUFFER || param.bufferUsage != FF_USAGE_FFT) continue;
+      for (uint32_t i = 0; i < param.bufferSize; ++i)
+        instance_->setParamElement(param.index, i, spectrumElement(spectrum_, i, param.bufferSize));
+    }
     if (library_->info().supportsSetTime) instance_->setTime(time_);
 
     glViewport(0, 0, static_cast<GLsizei>(width), static_cast<GLsizei>(height));
@@ -618,7 +715,7 @@ void FfglEffect::render() {
          viewport[1], viewport[2], viewport[3]);
   }
 
-  gs_set_render_target(previousTarget, previousZs);
+  gs_set_render_target_with_color_space(previousTarget, previousZs, destinationSpace);
 
   if (!rendered) {
     if (!reportedFailure_) {
@@ -635,7 +732,22 @@ void FfglEffect::render() {
   // and calling gs_draw_sprite works too, but duplicates logic that libobs
   // changes between versions for no gain here.
   gs_effect_t* draw = obs_get_base_effect(OBS_EFFECT_DEFAULT);
-  while (gs_effect_loop(draw, "Draw")) {
+  // FFGL effects return premultiplied pixels. OBS's normal source/filter
+  // composition expects straight alpha here; otherwise it multiplies twice.
+  const bool divide = mode_ == Mode::filter && library_->info().type != FF_SOURCE;
+  if(destinationSpace != GS_CS_SRGB) {
+    const bool previous = gs_framebuffer_srgb_enabled();
+    gs_enable_framebuffer_srgb(false);
+    gs_effect_set_texture(gs_effect_get_param_by_name(linearOutput_,"image"),outputTexture_);
+    gs_effect_set_bool(gs_effect_get_param_by_name(linearOutput_,"divide_alpha"),divide);
+    gs_effect_set_float(gs_effect_get_param_by_name(linearOutput_,"multiplier"),
+      destinationSpace==GS_CS_709_SCRGB ? obs_get_video_sdr_white_level()/80.0f : 1.0f);
+    while(gs_effect_loop(linearOutput_,"Draw"))gs_draw_sprite(outputTexture_,0,width,height);
+    gs_enable_framebuffer_srgb(previous);
+    return;
+  }
+  const char* technique = divide ? "DrawAlphaDivide" : "Draw";
+  while (gs_effect_loop(draw, technique)) {
     obs_source_draw(outputTexture_, 0, 0, width, height, false);
   }
 }

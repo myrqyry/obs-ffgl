@@ -3,6 +3,9 @@
 // Everything here is glue. The C callbacks OBS wants are thin wrappers over
 // FfglEffect, so that the interesting code never has to think in void*.
 
+#if defined(__linux__)
+#include <GL/glew.h>
+#endif
 #include <obs-module.h>
 
 #include <graphics/graphics.h>
@@ -59,6 +62,10 @@ obs_properties_t* filterProperties(void* data) {
 
 void filterTick(void* data, float seconds) { static_cast<FfglEffect*>(data)->tick(seconds); }
 
+enum gs_color_space filterColorSpace(void* data, size_t count, const enum gs_color_space* preferred) {
+  return static_cast<FfglEffect*>(data)->colorSpace(count, preferred);
+}
+
 void filterRender(void* data, gs_effect_t* effect) {
   UNUSED_PARAMETER(effect);
   static_cast<FfglEffect*>(data)->render();
@@ -88,6 +95,22 @@ bool obs_module_load(void) {
     return false;
   }
 
+#if defined(__linux__)
+  obs_enter_graphics();
+  glewExperimental = GL_TRUE;
+  const GLenum glInit = glewInit();
+  glGetError(); // GLEW can leave GL_INVALID_ENUM in a core context.
+  // OBS on Linux may use EGL instead of GLX. GLEW has already
+  // initialized its core GL entry points when only GLX discovery fails.
+  const bool glReady = (glInit == GLEW_OK || glInit == GLEW_ERROR_NO_GLX_DISPLAY)
+                       && GLEW_VERSION_3_3;
+  obs_leave_graphics();
+  if (!glReady) {
+    blog(LOG_WARNING, "[obs-ffgl] GLEW initialization failed (%u): %s", glInit, glewGetErrorString(glInit));
+    return false;
+  }
+#endif
+
   ffglFilter.id = "ffgl_effect";
   ffglFilter.type = OBS_SOURCE_TYPE_FILTER;
   // Plain OBS_SOURCE_VIDEO. OBS_SOURCE_CUSTOM_DRAW is an *input* flag — on a
@@ -102,6 +125,7 @@ bool obs_module_load(void) {
   ffglFilter.get_properties = filterProperties;
   ffglFilter.video_tick = filterTick;
   ffglFilter.video_render = filterRender;
+  ffglFilter.video_get_color_space = filterColorSpace;
 
   obs_register_source(&ffglFilter);
 
@@ -139,4 +163,4 @@ bool obs_module_load(void) {
   return true;
 }
 
-void obs_module_unload(void) {}
+void obs_module_unload(void) { obsffgl::stopLibraryLoader(); }
