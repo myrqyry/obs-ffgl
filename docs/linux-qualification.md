@@ -299,3 +299,40 @@ the corresponding-source archive and GPL distribution obligations
 are qualified, including recursive upstream source and build instructions.
 No stable release, macOS requalification, Windows backend or OBS33
 support is implied.
+
+## Final local source/package/install checkpoint
+
+The source-only export at commit 44506aa includes the committed host,
+build-time Oxbow patch, exact required Oxbow and FFGL SDK source and
+upstream licenses, plus GPL-2.0 text and build instructions. A repeated
+export is byte-identical. The archive excludes unrelated Oxbow transports,
+precompiled SDK libraries and separately built Macroblock test fixtures.
+
+Extracted the source into a fresh Windows-drive work directory with no
+Git checkout, configured and built it using the installed OBS 32.2
+development files and explicit local GLEW header/library overrides.
+All three CTests passed from this source rebuild. The shared obs-ci
+engine packed the staged output, inspected the ELF and OBS exports,
+and verified the source archive against the binary payload manifest.
+All seven packaged files were installed and compared byte-for-byte.
+The installed module then passed the full isolated libobs probe on the
+RTX 2070 SUPER, including real installed Gradients, AddSubtract and
+Macroblock guests, plus the cold-load test fixture.
+
+Local artifacts and previous-install backup:
+  /media/myrqyry/Windows/AI-Storage/obs-ffgl-linux-qualification/source-proof.GQq3Yv
+
+Binary archive:
+  plugin-ci/obs-ffgl-linux-x86_64-obs32.2.0-test.tar.gz
+  SHA256 03fc0fbd4ba3252c7e1a66a7f2f3b8eb881719cf1c1b9110a575585887e61dc9
+Source archive:
+  plugin-ci-source/obs-ffgl-source.tar.gz
+  SHA256 108751748633c44c49deb40913974239b3690b55be14594860252bba2d292215
+Installed module SHA256:
+  9555382d60483451709bb44eba5c5f21e7d99f7b5549ef5a7f5cc3a71f9113e9
+
+Evidence is for the local machine's isolated OBS runtime, not live GUI
+or full-broadcast testing. Public uploads remain disabled; no hosted
+SDK qualification, public release, native HDR processing, or Windows
+and macOS requalification is implied. Existing user README edit is
+preserved. No push in this local-only pass.
