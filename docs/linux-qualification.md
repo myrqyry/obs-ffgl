@@ -1,0 +1,53 @@
+# Experimental Linux port
+
+Local development branch of Stoatworks Labs obs-ffgl, upstream commit
+3a70921ad82ae2cc435999d4ceaecd7d0ae07d02. Oxbow and the Resolume FFGL SDK
+remain the upstream-pinned submodules (9cd5064117340b1971545bd2ed7b10147e3766b4
+and b1afaf9399ff4ed75ff42611ce99db68a124869b). Their MIT and BSD-3-Clause
+notices remain intact; combined binaries linking libobs are GPL-covered.
+
+Linux uses the installed libobs CMake package, OpenGL and GLEW. Install
+matching development packages through the distribution or use explicit
+CMake dependency locations. No macOS bootstrap is required.
+
+```sh
+git submodule update --init --recursive
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DOBS_FFGL_LINUX_TESTS=ON
+cmake --build build -j2
+ctest --test-dir build --output-on-failure
+```
+
+The opt-in test requires xvfb-run and xauth, builds two unchanged Resolume
+SDK example modules, opens this module in actual libobs, discovers the
+generator, captures its 64x64 output, then attaches AddSubtract with an
+explicit red-channel setting. The gradient and all 4,096 transformed
+pixels must match independently calculated expected colors within 2 codes.
+The test does not install any modules or change the live OBS profile.
+For hardware testing run ffgl-linux-probe with the same arguments shown by
+ctest -N -V, outside Xvfb with a suitable display and isolated configuration.
+
+Linux finds .so guests in OBS_FFGL_PATH, its module config plugins directory,
+and ~/.local/share/FreeFrame. Only use trusted native guest binaries:
+loading them runs native code in the OBS process.
+
+## Verified 2026-12-10
+
+- Linux Mint 22.3 x86_64, libobs headers 32.2.0.
+- Original configuration failed with the macOS-only header bootstrap.
+- Initial Linux module load failed because GLEW could not initialize GLX
+  under an EGL context. Accept only the specific no-GLX-display result
+  when core GL 3.3 entry points have initialized.
+- Initial actual pixel comparison: 64/4096 matched. FFGL directly samples
+  an OBS native texture name; GS_RGBA was sRGB-backed and decoded the input.
+  GS_RGBA_UNORM avoids that automatic decode at the guest boundary.
+- Final opt-in CTest: 1/1 passed; independent NVIDIA RTX 2070 SUPER run:
+  catalog=1 gradient=1 pixels=4096 effect_correct=4096 changed=4096.
+- Qualification used the SDK's bundled GLEW 2.1.0 headers and the local
+  GLEW 2.2 shared runtime as an explicit CMake override; normal matching
+  development headers are preferred for release qualification.
+
+Not qualified: arbitrary guest compatibility, alpha/HDR, resize/reload,
+multi-instance concurrency, full GL state restoration, render-thread
+loading/locking, performance, actual OBS UI, audio buffers, Windows D3D11,
+or regression testing on macOS. Do not distribute or install as a stable
+release. Existing source and effect IDs are unchanged.

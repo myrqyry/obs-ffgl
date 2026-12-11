@@ -36,6 +36,8 @@ std::string home() {
 bool looksLikeFfgl(const fs::path& path) {
 #if defined(_WIN32)
   return path.extension() == ".dll";
+#elif defined(__linux__)
+  return path.extension() == ".so" && fs::path(path.stem()).extension() != ".ofx";
 #else
   if (path.extension() != ".bundle") return false;
   return fs::path(path.stem()).extension() != ".ofx";
@@ -89,6 +91,10 @@ std::vector<std::string> buildSearchPaths() {
   if (!userHome.empty()) {
     addSearchPath(paths, userHome + "\\Documents\\Resolume Arena\\Extra Effects");
     addSearchPath(paths, userHome + "\\Documents\\Resolume Avenue\\Extra Effects");
+  }
+#elif defined(__linux__)
+  if (!userHome.empty()) {
+    addSearchPath(paths, userHome + "/.local/share/FreeFrame");
   }
 #else
   // The FreeFrame convention, which is what a plugin's own installer targets.

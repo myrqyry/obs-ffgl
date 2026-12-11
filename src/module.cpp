@@ -3,6 +3,9 @@
 // Everything here is glue. The C callbacks OBS wants are thin wrappers over
 // FfglEffect, so that the interesting code never has to think in void*.
 
+#if defined(__linux__)
+#include <GL/glew.h>
+#endif
 #include <obs-module.h>
 
 #include <graphics/graphics.h>
@@ -87,6 +90,22 @@ bool obs_module_load(void) {
          "OpenGL format and cannot be hosted on this backend. Nothing registered.");
     return false;
   }
+
+#if defined(__linux__)
+  obs_enter_graphics();
+  glewExperimental = GL_TRUE;
+  const GLenum glInit = glewInit();
+  glGetError(); // GLEW can leave GL_INVALID_ENUM in a core context.
+  // OBS on Linux may use EGL instead of GLX. GLEW has already
+  // initialized its core GL entry points when only GLX discovery fails.
+  const bool glReady = (glInit == GLEW_OK || glInit == GLEW_ERROR_NO_GLX_DISPLAY)
+                       && GLEW_VERSION_3_3;
+  obs_leave_graphics();
+  if (!glReady) {
+    blog(LOG_WARNING, "[obs-ffgl] GLEW initialization failed (%u): %s", glInit, glewGetErrorString(glInit));
+    return false;
+  }
+#endif
 
   ffglFilter.id = "ffgl_effect";
   ffglFilter.type = OBS_SOURCE_TYPE_FILTER;

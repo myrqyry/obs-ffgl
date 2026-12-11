@@ -67,9 +67,9 @@ As sources, the three FFGL generators I tested (Downpour, Orrery and
 Idler) all render. Outrun declares itself an effect, so the source list doesn't
 offer it.
 
-**macOS only, and only on OBS's OpenGL renderer.** FFGL is an OpenGL format; if
+**Upstream release: macOS only, and only on OBS's OpenGL renderer.** FFGL is an OpenGL format; if
 OBS is running its Metal or D3D11 backend the module logs why and registers
-nothing, rather than producing black. Windows and Linux aren't built.
+nothing, rather than producing black. Windows and Linux aren't built by upstream. This experimental branch adds a Linux build and two native SDK fixture checks; see [Linux qualification](docs/linux-qualification.md).
 
 **Not done:** audio-reactive `FF_TYPE_BUFFER` parameters, and anything that
 needs OBS to drive the plugin's clock other than wall time.

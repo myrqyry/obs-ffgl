@@ -356,7 +356,9 @@ bool FfglEffect::ensureInstance(uint32_t width, uint32_t height) {
   }
 
   if (inputRender_ == nullptr) {
-    inputRender_ = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
+    // FFGL samples the raw native texture, without libobs's linear
+    // texture view. UNORM prevents an unintended sRGB decode in the guest.
+    inputRender_ = gs_texrender_create(GS_RGBA_UNORM, GS_ZS_NONE);
     if (inputRender_ == nullptr) return false;
   }
 
