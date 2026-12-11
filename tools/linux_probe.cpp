@@ -9,6 +9,8 @@
 #include <cstdlib>
 #include <string>
 #include <vector>
+#include <thread>
+#include <chrono>
 using Pixel=std::array<unsigned char,4>;
 static std::vector<Pixel> capture(obs_source_t *s, unsigned w, unsigned h) {
   std::vector<Pixel> result;
@@ -37,8 +39,28 @@ static std::vector<Pixel> capture(obs_source_t *s, unsigned w, unsigned h) {
   obs_leave_graphics();
   return result;
 }
+static void nextFrame() {
+  std::this_thread::sleep_for(std::chrono::milliseconds(120));
+}
+static bool compare(const std::vector<Pixel>& a,const std::vector<Pixel>& b,int delta) {
+  if(a.empty() || a.size()!=b.size())return false;
+  for(size_t i=0;i<a.size();++i) {
+    if(std::abs(int(b[i][0])-std::clamp(int(a[i][0])+delta,0,255))>2)return false;
+    for(int c=1;c<4;c++)if(std::abs(int(a[i][c])-int(b[i][c]))>2)return false;
+  }
+  return true;
+}
+static obs_source_t* gradientSource(const char* name,const char* path,unsigned w,unsigned h) {
+  auto* settings=obs_data_create();
+  obs_data_set_string(settings,"ffgl_plugin",path);
+  obs_data_set_int(settings,"ffgl_width",w);
+  obs_data_set_int(settings,"ffgl_height",h);
+  auto* result=obs_source_create("ffgl_source",name,settings,nullptr);
+  obs_data_release(settings);
+  return result;
+}
 int main(int argc,char **argv) {
-  if(argc!=5 || !obs_startup("en-US",nullptr,nullptr))return 2;
+  if((argc!=5 && argc!=6) || !obs_startup("en-US",nullptr,nullptr))return 2;
   obs_video_info v{}; v.graphics_module="libobs-opengl"; v.fps_num=30;v.fps_den=1;
   v.base_width=v.output_width=64;v.base_height=v.output_height=64;
   v.output_format=VIDEO_FORMAT_RGBA; v.scale_type=OBS_SCALE_DISABLE;
@@ -86,7 +108,79 @@ int main(int argc,char **argv) {
   }
   std::printf("FFGL_LINUX catalog=%d gradient=%d pixels=%zu effect_correct=%u changed=%u\n",catalog,gradient,a.size(),correct,changed);
   const bool filterCreated=filter!=nullptr;
+  bool live=false, independent=false, resized=false, bypass=false, restored=false;
+  auto* other=gradientSource("Second gradient",argv[3],64,64);
+  if(filter && other) {
+    settings=obs_data_create();
+    obs_data_set_double(settings,"p_RE01_0",0.25);
+    obs_source_update(filter,settings);obs_data_release(settings);
+    nextFrame();
+    live=compare(a,capture(source,64,64),-128);
+    independent=compare(a,capture(other,64,64),0);
+    settings=obs_data_create();
+    obs_data_set_int(settings,"ffgl_width",96);
+    obs_data_set_int(settings,"ffgl_height",48);
+    obs_source_update(source,settings);obs_data_release(settings);
+    nextFrame();
+    auto* wide=gradientSource("Wide reference",argv[3],96,48);
+    if(wide) {
+      auto expected=capture(wide,96,48);
+      resized=obs_source_get_width(source)==96 && obs_source_get_height(source)==48 &&
+              compare(expected,capture(source,96,48),-128);
+      settings=obs_data_create();
+      obs_data_set_string(settings,"ffgl_plugin","/nonexistent/ffgl-test.so");
+      obs_source_update(filter,settings);obs_data_release(settings);
+      nextFrame();
+      bypass=compare(expected,capture(source,96,48),0);
+      settings=obs_data_create();
+      obs_data_set_string(settings,"ffgl_plugin",argv[4]);
+      obs_source_update(filter,settings);obs_data_release(settings);
+      nextFrame();
+      restored=compare(expected,capture(source,96,48),-128);
+      obs_source_release(wide);
+    }
+  }
+  bool external=true;
+  if(argc==6 && other) {
+    const auto baseline=capture(other,64,64);
+    external=baseline.size()==4096;
+    settings=obs_data_create();
+    obs_data_set_string(settings,"ffgl_plugin",argv[5]);
+    obs_data_set_double(settings,"p_MB01_0",1.0);
+    obs_data_set_double(settings,"p_MB01_3",1.0);
+    obs_data_set_double(settings,"p_MB01_23",0.0);
+    auto* mb=obs_source_create("ffgl_effect","Macroblock",settings,nullptr);
+    obs_data_release(settings);
+    if(mb) {
+      obs_source_filter_add(other,mb);
+      const auto dry=capture(other,64,64);
+      settings=obs_data_create();
+      obs_data_set_double(settings,"p_MB01_23",1.0);
+      obs_source_update(mb,settings);obs_data_release(settings);
+      nextFrame();
+      const auto wet=capture(other,64,64);
+      unsigned altered=0;
+      bool opaque=wet.size()==4096;
+      if(wet.size()==baseline.size())for(size_t i=0;i<wet.size();i++) {
+        if(wet[i]!=baseline[i])++altered;
+        opaque &= wet[i][3]>=253;
+      }
+      // One full-frame chroma and luma cell gives spatially constant color.
+      bool flat=!wet.empty() && std::all_of(wet.begin(),wet.end(),[&](const Pixel& p){
+        for(int c=0;c<4;c++)if(std::abs(int(p[c])-int(wet[0][c]))>2)return false;
+        return true;
+      });
+      const bool dryOk=compare(baseline,dry,0);
+      const bool colored=!wet.empty()&&(wet[0][0]+wet[0][1]+wet[0][2]>100);
+      external &= dryOk && flat && opaque && colored && altered>4000;
+      std::printf("FFGL_MACROBLOCK dry=%d flat=%d opaque=%d colored=%d changed=%u\n",dryOk,flat,opaque,colored,altered);
+      obs_source_filter_remove(other,mb);obs_source_release(mb);
+    } else external=false;
+  } else if(argc==6)external=false;
+  if(other)obs_source_release(other);
+  std::printf("FFGL_LIFECYCLE live=%d independent=%d resize=%d bypass=%d restored=%d\n",
+              live,independent,resized,bypass,restored);
   if(filter){obs_source_filter_remove(source,filter);obs_source_release(filter);}
   obs_source_release(source);obs_shutdown();
-  return filterCreated&&catalog&&gradient&&correct==4096&&changed>0?0:1;
+  return filterCreated&&catalog&&gradient&&correct==4096&&changed>0&&live&&independent&&resized&&bypass&&restored&&external?0:1;
 }

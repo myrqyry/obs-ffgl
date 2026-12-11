@@ -262,7 +262,11 @@ void FfglEffect::addParamProperty(obs_properties_t* props, const oxbow::FfglPara
 }
 
 void FfglEffect::destroyInstance() {
-  instance_.reset();
+  // Guest DeInitGL can change bindings just like ProcessOpenGL.
+  {
+    GlStateGuard guard;
+    instance_.reset();
+  }
   library_ = nullptr;
   loadedPath_.clear();
   instanceWidth_ = 0;
@@ -316,12 +320,19 @@ bool FfglEffect::ensureInstance(uint32_t width, uint32_t height) {
   // FFGL plugins size their internal buffers from the viewport they were
   // instantiated with, so a resolution change is a teardown, not a resize.
   if (instance_ != nullptr && (instanceWidth_ != width || instanceHeight_ != height)) {
+    GlStateGuard guard;
     instance_.reset();
   }
 
   if (instance_ == nullptr) {
     std::string error;
-    instance_ = library_->createInstance(width, height, error);
+    {
+      // InitGL may clear the active shader or VAO, including when a second
+      // instance starts while libobs still caches those bindings.
+      GlStateGuard guard;
+      resetForPlugin();
+      instance_ = library_->createInstance(width, height, error);
+    }
     if (instance_ == nullptr) {
       if (!reportedFailure_) {
         blog(LOG_WARNING, "[obs-ffgl] %s: %s", loadedPath_.c_str(), error.c_str());

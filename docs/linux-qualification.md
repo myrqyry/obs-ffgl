@@ -51,3 +51,29 @@ multi-instance concurrency, full GL state restoration, render-thread
 loading/locking, performance, actual OBS UI, audio buffers, Windows D3D11,
 or regression testing on macOS. Do not distribute or install as a stable
 release. Existing source and effect IDs are unchanged.
+
+## Lifecycle and real third-party effect follow-up
+
+The initial test did not cover multiple instance lifecycle operations.
+The expanded regression checks an in-place brightness update, a second
+independent generator, 64x64 to 96x48 resize, a missing-library bypass,
+and switching back to the original effect with settings retained.
+It reproduced GL_INVALID_OPERATION and second-instance output corruption
+before guarding FFGL InitGL and DeInitGL; all five checks now pass on
+Mesa llvmpipe and the RTX 2070 SUPER.
+
+An optional fifth argument to ffgl-linux-probe is the path to a compiled
+Stoatworks Macroblock FFGL module. The real unmodified source was built
+from upstream d62de1dadccf87c88b42b046453b069c99947360, with its pinned FFGL
+SDK, BUILD_OFX=OFF, MACROBLOCK_BUILD_TOOLS=OFF and PIC enabled. The guest
+was compiled on Linux; no macOS or Windows binary is used. With two
+full-frame subsampling controls at maximum, the probe verifies dry
+identity, nonblack opaque spatially constant wet output and all 4096
+pixels changed. Both software and NVIDIA passed. This is not an
+independent numerical validation of Macroblock's full DSP, nor a test
+of its audio path. The build emitted two upstream ignored-return-value
+warnings. The optional external guest is not fetched by default CTest.
+
+The original unqualified items above remain except the tested lifecycle
+cases and the single opaque SDR Macroblock case. This does not establish
+thread safety for simultaneous property edits or all GL state restoration.
