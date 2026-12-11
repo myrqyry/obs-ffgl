@@ -185,6 +185,18 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         $<TARGET_FILE:Gradients> $<TARGET_FILE:AddSubtract>
         "${OBS_FFGL_MACROBLOCK_FIXTURE}")
       set_tests_properties(ffgl-linux-macroblock-audio PROPERTIES TIMEOUT 30 RUN_SERIAL TRUE)
+      add_test(NAME ffgl-linux-benchmark-smoke COMMAND ${CMAKE_COMMAND} -E env
+        "HOME=${CMAKE_CURRENT_BINARY_DIR}/test-home"
+        "XDG_CONFIG_HOME=${CMAKE_CURRENT_BINARY_DIR}/test-home"
+        "OBS_FFGL_PATH=$<TARGET_FILE_DIR:Gradients>:${MACROBLOCK_DIR}"
+        "OBS_FFGL_BENCH=smoke"
+        "LIBGL_ALWAYS_SOFTWARE=1"
+        ${XVFB_RUN} -a $<TARGET_FILE:ffgl-linux-probe>
+        $<TARGET_FILE:obs-ffgl> "${CMAKE_CURRENT_SOURCE_DIR}/data"
+        $<TARGET_FILE:Gradients> $<TARGET_FILE:AddSubtract>
+        "${OBS_FFGL_MACROBLOCK_FIXTURE}")
+      set_tests_properties(ffgl-linux-benchmark-smoke PROPERTIES TIMEOUT 30 RUN_SERIAL TRUE)
+
     endif()
   endif()
 endif()

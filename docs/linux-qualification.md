@@ -230,3 +230,40 @@ back to OpenGL. Reserve that path for demonstrated compute needs.
 A representative 1080p/4K warm-frame benchmark with explicit phase
 markers and no per-frame readback is the next performance qualification,
 alongside the still-unimplemented shared CI caller adapter.
+
+## Warm 1080p and 4K source-chain benchmark
+
+The isolated Linux probe accepts OBS_FFGL_BENCH=smoke, hd or 4k with
+the independently built Macroblock argument. It warms eight draws,
+then records 120 draws per phase (12 for smoke) paced at 60 Hz.
+OpenGL timestamp queries bracket the whole source chain, including
+the test render target; results are retrieved only after the phase,
+with a bounded availability wait. CPU submission timing excludes
+graphics-context acquisition, flush, frame pacing and result retrieval.
+A single final wet/dry readback rejects a missing/bypassed or blank
+effect. The probe uses a 64x64 libobs canvas with manually rendered
+1080p/4K source targets, not a full-size active OBS scene or encoder.
+
+Macroblock settings: chroma H 0.75, luma H 0.65, mix 1.0, audio disabled.
+The first weaker preset did not exceed the pixel comparison tolerance
+on a smooth HD gradient; the final preset passes at both resolutions.
+
+RTX 2070 SUPER, NVIDIA 620.73.04, 120 draws per phase (ms):
+
+| Target | Chain | CPU p50 | CPU p95 | GPU p50 | GPU p95 | GPU max |
+|---|---|---:|---:|---:|---:|---:|
+| 1920x1080 | Gradient | 0.0889 | 0.1075 | 0.0680 | 0.0694 | 0.0711 |
+| 1920x1080 | Gradient + Macroblock | 0.2368 | 0.3456 | 0.5785 | 0.7227 | 0.7312 |
+| 3840x2160 | Gradient | 0.0941 | 0.1335 | 0.2232 | 0.2246 | 0.2601 |
+| 3840x2160 | Gradient + Macroblock | 0.2539 | 0.3250 | 1.3450 | 2.0958 | 3.2630 |
+
+Both final output checks passed. Raw logs: bench-hd.log and bench-4k.log
+in the Windows qualification directory. CTest now registers the
+benchmark smoke test when OBS_FFGL_MACROBLOCK_FIXTURE is set; 3/3 pass.
+No hardware-specific performance threshold is enforced by CI.
+
+Shared CI reviewed: its pinned Linux caller adapter can provision the
+OBS SDK, run caller-specific tests, stage and inspect the package.
+Still needed: the FFGL-specific caller hook, renderer/core-data path
+plumbing and verified packaging on that SDK. Do not imply hosted
+qualification from the local test.
