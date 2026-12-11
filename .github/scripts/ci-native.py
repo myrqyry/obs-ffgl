@@ -1,5 +1,6 @@
 """FFGL-specific verification; shared obs-ci owns the SDK and archive."""
 import os
+import runpy
 from pathlib import Path
 import subprocess
 
@@ -64,7 +65,8 @@ def test_inventory(root, target, version):
 
 
 def stage(root, installed, destination, target, version):
-    notices = {"ATTRIBUTIONS.md": (root / "ATTRIBUTIONS.md").read_bytes(),
+    notices = {"COPYING-GPL-2.0": (root / "COPYING-GPL-2.0").read_bytes(),
+               "ATTRIBUTIONS.md": (root / "ATTRIBUTIONS.md").read_bytes(),
                "LICENSE-oxbow": (root / "third_party/oxbow/LICENSE").read_bytes(),
                "LICENSE-ffgl-sdk.md": (root / "third_party/oxbow/third_party/ffgl/LICENSE.md").read_bytes()}
     return stage_standard_install(
@@ -105,3 +107,7 @@ def verify_archive(root, work, build, archive, version, env):
     command("xvfb-run", "-a", build / "ffgl-linux-probe", binary, data,
             guest_dir / "Gradients.so", guest_dir / "AddSubtract.so", macroblock, env=env)
     print("Replayed real visual, lifecycle and audio tests against the archived module")
+
+
+def source_export(root, archive, public_name):
+    runpy.run_path(str(root / "scripts/export-linux-source.py"))["export"](root, archive, public_name)
