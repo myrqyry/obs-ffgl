@@ -193,3 +193,40 @@ AddSubtract are under ~/.local/share/FreeFrame. The fork retains upstream
 history and uses the aster/linux-qualification branch. No upstream push
 or release publication. CTest 2/2 passed and the NVIDIA isolated probe
 passed the prior visual, audio, cold-load and extended-range checks.
+
+## NVIDIA OpenGL profiling checkpoint
+
+On the RTX 2070 SUPER (driver 620.73.04), Nsight Systems 2025.1.3
+captured the isolated 64x64 qualification workload at commit 1505977,
+including the real Macroblock guest and routed tone. All exercised
+pixel, extended-range, alpha, lifecycle and audio checks passed under
+instrumentation. The optional slow-loader fixture was not enabled.
+The local report and SQLite export are preserved under the Windows
+qualification directory in profiles/ffgl-qualification.nsys-rep and
+profiles/ffgl-qualification.sqlite. No trace data is committed.
+
+OpenGL trace: 2800 API events, 495.810 ms summed duration, median
+0.0068 ms, p95 0.0618 ms. eglMakeCurrent accounts for 448.547 ms,
+including setup and the probe's own context acquisition; framebuffer
+attachment accounts for 19.878 ms. 900 GPU workload events sum to
+20.323 ms, median 0.0026 ms, p95 0.0101 ms. These ranges are batched
+OpenGL work, not individual frame times. The trace includes setup,
+readback, synchronization and idle intervals in a synthetic test,
+not a representative broadcast or an isolated plugin overhead
+measurement.
+
+Reproduce with the documented NVIDIA hardware probe, prefixing the
+probe executable with:
+
+    nsys profile --trace=opengl --sample=none --cpuctxsw=none \
+      --opengl-gpu-workload=true -o /path/to/profile
+
+Export using nsys export --type sqlite. OPENGL_API and OPENGL_WORKLOAD
+contain start/end timestamps in ns and nameId references to StringIds.
+Do not add CUDA solely to accelerate this already-GPU-native path.
+CUDA interop requires registering and mapping resources, exclusive
+ownership while mapped and synchronization when transferring ownership
+back to OpenGL. Reserve that path for demonstrated compute needs.
+A representative 1080p/4K warm-frame benchmark with explicit phase
+markers and no per-frame readback is the next performance qualification,
+alongside the still-unimplemented shared CI caller adapter.
