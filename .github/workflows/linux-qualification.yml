@@ -1,0 +1,32 @@
+name: Linux FFGL qualification
+
+on:
+  push:
+    branches: [aster/linux-qualification]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ffgl-qualification-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    uses: myrqyry/obs-plugin-ci/.github/workflows/build.yml@5d0705c4a6a12f7b95bd5084a13100c464356855
+    with:
+      module: obs-ffgl
+      profile: linux-obs32
+      driver: caller
+      engine-revision: 5d0705c4a6a12f7b95bd5084a13100c464356855
+      minimum-tests: 3
+      checkout-submodules: true
+      retry-safe-engine-artifacts: true
+      upload-artifacts: false
+      required-paths: |
+        .github/scripts/ci-native.py
+        third_party/oxbow/third_party/ffgl/source/lib/ffgl/FFGL.h
+        LICENSE
+        ATTRIBUTIONS.md

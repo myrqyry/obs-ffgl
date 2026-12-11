@@ -264,6 +264,7 @@ static void feedTone(obs_source_t* source,float amplitude) {
 }
 int main(int argc,char **argv) {
   if((argc!=5 && argc!=6) || !obs_startup("en-US",nullptr,nullptr))return 2;
+  if(const char* data=std::getenv("OBS_FFGL_TEST_CORE_DATA"))obs_add_data_path(data);
   obs_audio_info ai{}; ai.samples_per_sec=48000; ai.speakers=SPEAKERS_STEREO;
   if(!obs_reset_audio(&ai)){obs_shutdown();return 6;}
   obs_source_info toneInfo{};
@@ -271,7 +272,9 @@ int main(int argc,char **argv) {
   toneInfo.output_flags=OBS_SOURCE_AUDIO;toneInfo.get_name=toneName;
   toneInfo.create=toneCreate;toneInfo.destroy=toneDestroy;
   obs_register_source(&toneInfo);
-  obs_video_info v{}; v.graphics_module="libobs-opengl"; v.fps_num=std::getenv("OBS_FFGL_BENCH")?60:30;v.fps_den=1;
+  obs_video_info v{};
+  const char* renderer=std::getenv("OBS_FFGL_TEST_GRAPHICS_MODULE");
+  v.graphics_module=renderer?renderer:"libobs-opengl"; v.fps_num=std::getenv("OBS_FFGL_BENCH")?60:30;v.fps_den=1;
   v.base_width=v.output_width=64;v.base_height=v.output_height=64;
   v.output_format=VIDEO_FORMAT_RGBA; v.scale_type=OBS_SCALE_DISABLE;
   if(obs_reset_video(&v)!=OBS_VIDEO_SUCCESS){obs_shutdown();return 3;}

@@ -267,3 +267,35 @@ OBS SDK, run caller-specific tests, stage and inspect the package.
 Still needed: the FFGL-specific caller hook, renderer/core-data path
 plumbing and verified packaging on that SDK. Do not imply hosted
 qualification from the local test.
+
+## Shared OBS CI caller integration
+
+The Linux-only qualification workflow uses the shared obs-plugin-ci
+build and artifact verifier at immutable revision
+5d0705c4a6a12f7b95bd5084a13100c464356855. It requires all three named
+CTest cases, checks out recursive FFGL submodules, builds Macroblock
+from d62de1dadccf87c88b42b046453b069c99947360 with SDK
+b1afaf9399ff4ed75ff42611ce99db68a124869b, and selects the SDK's
+OpenGL renderer and core effect data. The shared engine checks the exact
+staged payload, native exports, dependencies, package integrity and
+checksum; the caller replays the real visual, HDR-bypass, lifecycle and
+audio tests against the independently extracted package.
+
+Local end-to-end caller qualification passed using a clean build with
+a dedicated copy of the installed OBS 32.2 headers/libraries/effect data,
+the independently built pinned Macroblock fixture and explicit local
+GLEW overrides. A direct /usr SDK selection failed correctly because
+two libobs CMake configs existed; no system files were changed.
+The final caller run (shared-ci-local.uJJ04F on the Windows qualification
+drive) passed 3/3 CTests and extracted-archive runtime checks.
+Archive SHA-256:
+5a44127d64e27616d3dc899e492b633c9865ab47ef883e17df03f6a46bd482ae.
+Payload includes the module, locale, project license, Oxbow and FFGL SDK
+licenses and attribution. Guests are test-only and not packaged.
+
+This is local caller/packaging evidence, not yet a hosted pinned-SDK
+qualification. Hosted artifact uploads are deliberately disabled until
+the corresponding-source archive and GPL distribution obligations
+are qualified, including recursive upstream source and build instructions.
+No stable release, macOS requalification, Windows backend or OBS33
+support is implied.
