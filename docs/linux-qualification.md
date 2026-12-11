@@ -77,3 +77,26 @@ warnings. The optional external guest is not fetched by default CTest.
 The original unqualified items above remain except the tested lifecycle
 cases and the single opaque SDR Macroblock case. This does not establish
 thread safety for simultaneous property edits or all GL state restoration.
+
+## Transparent SDR filter and GL-state follow-up
+
+The real SDK Gradient example produces straight-alpha colors and AddSubtract
+expects/returns premultiplied effect pixels. At half opacity, the old host
+returned premultiplied values to OBS's straight-alpha composition path:
+Mesa sample (126,255,129,128) became (63,128,65,128) at neutral settings.
+Use libobs DrawAlphaDivide for effect output; retain Draw for the tested
+generator path. The new regression tests neutral and adjusted color at
+half opacity, compositing onto a nonblack opaque background, and fully
+transparent output without hidden RGB leakage. All 4096 pixels in each
+comparison pass within the documented 2-code tolerance on Mesa and NVIDIA.
+This is not qualification of arbitrary third-party generator alpha conventions.
+
+A direct GL-context regression also reproduced lost clear color in the
+state guard (read framebuffer restoration already passed). Preserve
+GL_COLOR_CLEAR_VALUE; bind the guest read framebuffer inside the guard
+rather than before it. Both checks now pass on Mesa and NVIDIA.
+The optional Macroblock probe and previous lifecycle/opaque pixel tests
+remain green on both. CTest 1/1 passes. Logs: alpha-red.log, state-red.log,
+alpha-mesa.log and alpha-nvidia.log in the Windows qualification directory.
+HDR, linear-light composition, other alpha conventions, exhaustive GL
+state coverage and render-thread loading remain unqualified.

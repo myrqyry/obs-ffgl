@@ -510,12 +510,13 @@ void FfglEffect::render() {
   // which is both. Match it: an FFGL plugin is entitled to assume the two
   // agree, and the SDK's own scoped-binding helpers save and restore with
   // GL_FRAMEBUFFER.
-  glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(hostFbo));
+  // Bind both targets inside the guard so the prior read FBO is restored.
 
   // ---- 3. run the plugin --------------------------------------------------
   bool rendered = false;
   {
     GlStateGuard guard;
+    glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(hostFbo));
     resetForPlugin();
 
     pushDirtyParams();
@@ -648,7 +649,10 @@ void FfglEffect::render() {
   // and calling gs_draw_sprite works too, but duplicates logic that libobs
   // changes between versions for no gain here.
   gs_effect_t* draw = obs_get_base_effect(OBS_EFFECT_DEFAULT);
-  while (gs_effect_loop(draw, "Draw")) {
+  // FFGL effects return premultiplied pixels. OBS's normal source/filter
+  // composition expects straight alpha here; otherwise it multiplies twice.
+  const char* technique = mode_ == Mode::filter ? "DrawAlphaDivide" : "Draw";
+  while (gs_effect_loop(draw, technique)) {
     obs_source_draw(outputTexture_, 0, 0, width, height, false);
   }
 }

@@ -1,4 +1,6 @@
 // Isolated libobs qualification using unmodified Resolume SDK examples.
+#include <GL/glew.h>
+#include "gl_state_guard.h"
 #include <obs.h>
 #include <obs-module.h>
 #include <graphics/graphics.h>
@@ -12,16 +14,18 @@
 #include <thread>
 #include <chrono>
 using Pixel=std::array<unsigned char,4>;
-static std::vector<Pixel> capture(obs_source_t *s, unsigned w, unsigned h) {
+static std::vector<Pixel> capture(obs_source_t *s, unsigned w, unsigned h, bool composite=false) {
   std::vector<Pixel> result;
   obs_enter_graphics();
   auto *target=gs_texrender_create(GS_RGBA,GS_ZS_NONE);
   auto *stage=gs_stagesurface_create(w,h,GS_RGBA);
   if(target && stage && gs_texrender_begin(target,w,h)) {
-    vec4 clear{}; gs_clear(GS_CLEAR_COLOR,&clear,0,0);
+    vec4 clear{}; if(composite)vec4_set(&clear,0.2f,0.4f,0.6f,1.0f); gs_clear(GS_CLEAR_COLOR,&clear,0,0);
     gs_projection_push(); gs_matrix_push(); gs_matrix_identity();
     gs_ortho(0,float(w),0,float(h),-100,100);
-    gs_blend_state_push(); gs_blend_function(GS_BLEND_ONE,GS_BLEND_ZERO);
+    gs_blend_state_push();
+    if(composite)gs_blend_function_separate(GS_BLEND_SRCALPHA,GS_BLEND_INVSRCALPHA,GS_BLEND_ONE,GS_BLEND_INVSRCALPHA);
+    else gs_blend_function(GS_BLEND_ONE,GS_BLEND_ZERO);
     obs_source_video_render(s);
     gs_blend_state_pop(); gs_matrix_pop(); gs_projection_pop();
     gs_texrender_end(target);
@@ -38,6 +42,31 @@ static std::vector<Pixel> capture(obs_source_t *s, unsigned w, unsigned h) {
   if(target)gs_texrender_destroy(target);
   obs_leave_graphics();
   return result;
+}
+static bool guardCheck() {
+  obs_enter_graphics();
+  GLfloat original[4]{}, after[4]{};
+  glGetFloatv(GL_COLOR_CLEAR_VALUE, original);
+  glClearColor(0.125f,0.25f,0.5f,0.75f);
+  GLint oldRead=0, nowRead=0;
+  glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING,&oldRead);
+  GLuint guestFbo=0;
+  glGenFramebuffers(1,&guestFbo);
+  {
+    obsffgl::GlStateGuard guard;
+    glBindFramebuffer(GL_READ_FRAMEBUFFER,guestFbo);
+    glClearColor(1.f,0.f,1.f,0.f);
+  }
+  glGetFloatv(GL_COLOR_CLEAR_VALUE,after);
+  glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING,&nowRead);
+  const bool clearOk=after[0]==0.125f && after[1]==0.25f && after[2]==0.5f && after[3]==0.75f;
+  const bool readOk=nowRead==oldRead;
+  glBindFramebuffer(GL_READ_FRAMEBUFFER,oldRead);
+  glDeleteFramebuffers(1,&guestFbo);
+  glClearColor(original[0],original[1],original[2],original[3]);
+  obs_leave_graphics();
+  std::printf("FFGL_GL_STATE clear=%d read_fbo=%d\n",clearOk,readOk);
+  return clearOk&&readOk;
 }
 static void nextFrame() {
   std::this_thread::sleep_for(std::chrono::milliseconds(120));
@@ -68,6 +97,7 @@ int main(int argc,char **argv) {
   obs_module_t *module=nullptr;
   int rc=obs_open_module(&module,argv[1],argv[2]);
   if(rc!=MODULE_SUCCESS || !obs_init_module(module)){std::printf("module failure %d\n",rc);obs_shutdown();return 4;}
+  const bool glState=guardCheck();
   obs_data_t *settings=obs_data_create();
   obs_data_set_string(settings,"ffgl_plugin",argv[3]);
   obs_data_set_int(settings,"ffgl_width",64); obs_data_set_int(settings,"ffgl_height",64);
@@ -140,6 +170,56 @@ int main(int argc,char **argv) {
       obs_source_release(wide);
     }
   }
+  bool alphaOk=false;
+  auto* alphaSource=gradientSource("Alpha gradient",argv[3],64,64);
+  if(alphaSource) {
+    settings=obs_data_create();
+    obs_data_set_double(settings,"p_RS01_3",0.5);
+    obs_data_set_double(settings,"p_RS01_7",0.5);
+    obs_source_update(alphaSource,settings);obs_data_release(settings);
+    nextFrame();
+    const auto plain=capture(alphaSource,64,64);
+    const auto plainComposite=capture(alphaSource,64,64,true);
+    settings=obs_data_create();
+    obs_data_set_string(settings,"ffgl_plugin",argv[4]);
+    obs_data_set_double(settings,"p_RE01_0",0.5);
+    auto* af=obs_source_create("ffgl_effect","Alpha filter",settings,nullptr);
+    obs_data_release(settings);
+    if(af) {
+      obs_source_filter_add(alphaSource,af);
+      const auto neutral=capture(alphaSource,64,64);
+      const bool alphaPresent=plain.size()==4096 && std::all_of(plain.begin(),plain.end(),[](const Pixel& p){return std::abs(int(p[3])-128)<=2;});
+      bool neutralOk=compare(plain,neutral,0);
+      const bool compositeOk=compare(plainComposite,capture(alphaSource,64,64,true),0);
+      settings=obs_data_create();
+      obs_data_set_double(settings,"p_RE01_0",0.75);
+      obs_source_update(af,settings);obs_data_release(settings);
+      nextFrame();
+      auto wet=capture(alphaSource,64,64);
+      bool wetOk=compare(plain,wet,128);
+      if(plain.size()==4096 && neutral.size()==4096 && wet.size()==4096) {
+        auto p=plain[32], q=neutral[32], r=wet[32];
+        std::printf("ALPHA_SAMPLE %u,%u,%u,%u -> %u,%u,%u,%u -> %u,%u,%u,%u\n",p[0],p[1],p[2],p[3],q[0],q[1],q[2],q[3],r[0],r[1],r[2],r[3]);
+      }
+            settings=obs_data_create();
+      obs_data_set_double(settings,"p_RS01_3",0.0);
+      obs_data_set_double(settings,"p_RS01_7",0.0);
+      obs_source_update(alphaSource,settings);obs_data_release(settings);
+      nextFrame();
+      const auto zero=capture(alphaSource,64,64);
+      const auto zeroComposite=capture(alphaSource,64,64,true);
+      const bool zeroOk=zero.size()==4096 && zeroComposite.size()==4096 &&
+        std::all_of(zero.begin(),zero.end(),[](const Pixel& p){return p==Pixel{0,0,0,0};}) &&
+        std::all_of(zeroComposite.begin(),zeroComposite.end(),[](const Pixel& p){
+          return std::abs(int(p[0])-51)<=1 && std::abs(int(p[1])-102)<=1 && std::abs(int(p[2])-153)<=1 && p[3]==255;
+        });
+      alphaOk=alphaPresent&&neutralOk&&wetOk&&compositeOk&&zeroOk;
+      std::printf("FFGL_ALPHA_COMPOSITE neutral=%d zero=%d\n",compositeOk,zeroOk);
+      std::printf("FFGL_ALPHA present=%d neutral=%d wet=%d\n",alphaPresent,neutralOk,wetOk);
+      obs_source_filter_remove(alphaSource,af);obs_source_release(af);
+    }
+    obs_source_release(alphaSource);
+  }
   bool external=true;
   if(argc==6 && other) {
     const auto baseline=capture(other,64,64);
@@ -182,5 +262,5 @@ int main(int argc,char **argv) {
               live,independent,resized,bypass,restored);
   if(filter){obs_source_filter_remove(source,filter);obs_source_release(filter);}
   obs_source_release(source);obs_shutdown();
-  return filterCreated&&catalog&&gradient&&correct==4096&&changed>0&&live&&independent&&resized&&bypass&&restored&&external?0:1;
+  return filterCreated&&catalog&&gradient&&correct==4096&&changed>0&&live&&independent&&resized&&bypass&&restored&&alphaOk&&glState&&external?0:1;
 }

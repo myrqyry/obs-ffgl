@@ -85,6 +85,7 @@ GlStateGuard::GlStateGuard() {
   glGetIntegerv(GL_UNPACK_ALIGNMENT, &unpackAlignment_);
   glGetIntegerv(GL_PACK_ALIGNMENT, &packAlignment_);
 
+  glGetFloatv(GL_COLOR_CLEAR_VALUE, clearColor_);
   GLboolean mask[4] = {};
   glGetBooleanv(GL_COLOR_WRITEMASK, mask);
   for (int i = 0; i < 4; ++i) colorMask_[i] = mask[i];
@@ -134,6 +135,7 @@ GlStateGuard::~GlStateGuard() {
   glPixelStorei(GL_UNPACK_ALIGNMENT, unpackAlignment_);
   glPixelStorei(GL_PACK_ALIGNMENT, packAlignment_);
 
+  glClearColor(clearColor_[0], clearColor_[1], clearColor_[2], clearColor_[3]);
   glColorMask(colorMask_[0], colorMask_[1], colorMask_[2], colorMask_[3]);
   glDepthMask(depthMask_);
 

@@ -109,6 +109,7 @@ class GlStateGuard {
   int32_t unpackAlignment_ = 0;
   int32_t packAlignment_ = 0;
 
+  float clearColor_[4] = {};
   uint8_t colorMask_[4] = {};
   uint8_t depthMask_ = 0;
 
